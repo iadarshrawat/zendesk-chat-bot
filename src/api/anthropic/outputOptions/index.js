@@ -16,9 +16,18 @@ const ANSWER_SCHEMA = {
         pattern: '^((PRODUCT|SOURCE) [1-9][0-9]*|CATALOG SUMMARY)$'
       }
     },
-    pendingQuestion: { anyOf: [{ type: 'string' }, { type: 'null' }] },
-    offerAgent: { type: 'boolean' },
-    informationNeeded: { type: 'string', enum: ['none', 'customer', 'knowledge'] }
+    pendingQuestion: {
+      description: 'The exact question in reply when status is clarify; null for answered, insufficient, out_of_scope or conversation.',
+      anyOf: [{ type: 'string' }, { type: 'null' }]
+    },
+    offerAgent: {
+      description: 'Request a backend consent offer for explicit human help, a concrete human-only action, or a referral to our support business (including its request form) or support contact by phone/portal. Our own intake uses this chat, never a website-form detour. False for essential clarify, document links alone, or a request already in progress. This never confirms consent or transfer.',
+      type: 'boolean'
+    },
+    informationNeeded: {
+      description: 'customer only for clarify with a visible pendingQuestion; knowledge for insufficient; none for all other statuses.',
+      type: 'string', enum: ['none', 'customer', 'knowledge']
+    }
   },
   required: ['status', 'reply', 'sourceLabels', 'pendingQuestion', 'offerAgent', 'informationNeeded']
 };

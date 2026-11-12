@@ -105,7 +105,7 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
       receivedAt: event._receivedAt || Date.now(),
       timeoutMs: RAG_CONFIG.conversation.responseHardTimeoutMs ?? RAG_CONFIG.conversation.responseTargetMs ?? 45_000,
       targetMs: RAG_CONFIG.conversation.responseTargetMs ?? 15_000,
-      reserveMs: RAG_CONFIG.conversation.deliveryReserveMs ?? 4_000
+      reserveMs: RAG_CONFIG.conversation.deliveryReserveMs ?? 12_000
     });
   const deliveryTimeout = timeoutMs => Math.min(timeoutMs, budget.deliveryRemaining());
 
@@ -173,6 +173,7 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
   }
 
   // Do not blindly retry an ambiguous POST failure: it may already be delivered.
+  let messageDelivered = false;
   try {
     const outgoing = await prepareHandoffReply(event, result);
     const displayReply = measureSyncStage('turn.reply_format', () => formatCustomerReply(result.reply));
@@ -180,9 +181,10 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
       conversationId,
       { ...outgoing, text: displayReply },
       {
-        timeoutMs: deliveryTimeout(RAG_CONFIG.conversation.sendTimeoutMs ?? 3000)
+        timeoutMs: deliveryTimeout(RAG_CONFIG.conversation.sendTimeoutMs ?? 10_000)
       }
     );
+    messageDelivered = true;
     await confirmHandoffReply(event, delivered);
     logStage('turn.answer_sent', {
       outcome: result.status,
@@ -202,7 +204,12 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
       timeoutStage,
       ragElapsedMs: result.diagnostics?.elapsedMs,
       answerCalls: result.diagnostics?.answerCalls,
-      citationRepairCalls: result.diagnostics?.citationRepairCalls
+      citationRepairCalls: result.diagnostics?.citationRepairCalls,
+      webSearchCalls: result.diagnostics?.webSearchCalls,
+      webSearchUsed: result.diagnostics?.webSearchUsed,
+      backendWorkflow: result.backendWorkflow || null,
+      handoffStatus: event._handoff?.status || 'none',
+      agentOfferDelivered: event._outgoingAgentOffer === true
     };
     logStage('turn.summary', summary);
 
@@ -225,8 +232,12 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
       });
     }
   } catch (error) {
+    // A failed post-delivery state confirmation must never resend the message.
+    if (messageDelivered) error.deliveryUncertain = true;
     logStage('turn.delivery_failed', {
-      reason: isResponseTimeout(error) ? 'delivery_timeout_or_ambiguous' : 'message_post_failed'
+      reason: messageDelivered ? 'post_delivery_state_unconfirmed' :
+        error.code === 'SUNSHINE_SEND_TIMEOUT' || isResponseTimeout(error) ? 'delivery_timeout_or_ambiguous' : 'message_post_failed',
+      ...safeErrorMetadata(error)
     });
     throw error;
   } finally {

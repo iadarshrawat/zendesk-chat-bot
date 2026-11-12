@@ -1,0 +1,10 @@
+version: 1
+name: sunshine-delivery
+slug: sunshine-delivery
+protocol: http
+origin: api.smooch.io
+interceptRequests: true
+scenarios:
+  - name: default
+    path: ./default.js
+    default: true

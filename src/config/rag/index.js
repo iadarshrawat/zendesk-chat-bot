@@ -33,9 +33,24 @@ function effortLevel(value, fallback) {
   return ['low', 'medium', 'high'].includes(value) ? value : fallback;
 }
 
+function webSearchDomains(value = '') {
+  const domains = [...new Set(value.split(',').map(domain => domain.trim().toLowerCase()).filter(Boolean))];
+  const hostname = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+  if (domains.length > 100 || domains.some(domain => !hostname.test(domain))) {
+    throw new Error('RAG_WEB_SEARCH_ALLOWED_DOMAINS must contain at most 100 comma-separated domain names without schemes or paths');
+  }
+
+  return domains;
+}
+
 const responseTargetMs = Math.min(60_000, Math.max(5_000, positiveInteger(process.env.BOT_RESPONSE_TARGET_MS, 15_000)));
 const configuredHardTimeoutMs = Math.min(120_000, Math.max(5_000, positiveInteger(process.env.BOT_RESPONSE_HARD_TIMEOUT_MS, 45_000)));
 const responseHardTimeoutMs = Math.max(responseTargetMs, configuredHardTimeoutMs);
+const sendTimeoutMs = positiveInteger(process.env.BOT_SEND_TIMEOUT_MS, 10_000);
+const deliveryReserveMs = Math.min(
+  responseHardTimeoutMs - 1000,
+  Math.max(sendTimeoutMs + 2000, positiveInteger(process.env.BOT_DELIVERY_RESERVE_MS, 12_000))
+);
 
 export const RAG_CONFIG = {
   cosmos: {
@@ -81,24 +96,34 @@ export const RAG_CONFIG = {
     revisionCacheMs: nonNegativeInteger(process.env.RAG_REVISION_CACHE_MS, 30_000),
     readCacheMs: nonNegativeInteger(process.env.RAG_READ_CACHE_MS, 30_000),
     snapshotCleanupGraceMs: nonNegativeInteger(process.env.RAG_SNAPSHOT_CLEANUP_GRACE_MS, 35_000),
-    includeSources: booleanValue(process.env.RAG_INCLUDE_SOURCES, false),
     compactContext: booleanValue(process.env.RAG_COMPACT_CONTEXT, true),
     citationRepairEnabled: booleanValue(process.env.RAG_CITATION_REPAIR_ENABLED, true),
     citationRepairTimeoutMs: positiveInteger(process.env.RAG_CITATION_REPAIR_TIMEOUT_MS, 10_000),
     citationRepairMaxTokens: Math.min(2_048, positiveInteger(process.env.RAG_CITATION_REPAIR_MAX_TOKENS, 768))
   },
+  webSearch: {
+    enabled: booleanValue(process.env.RAG_WEB_SEARCH_ENABLED, true),
+    allowedDomains: webSearchDomains(process.env.RAG_WEB_SEARCH_ALLOWED_DOMAINS),
+    maxUses: Math.min(10, positiveInteger(process.env.RAG_WEB_SEARCH_MAX_USES, 3)),
+    timeoutMs: positiveInteger(process.env.RAG_WEB_SEARCH_TIMEOUT_MS, 20_000),
+    answerReserveMs: 5_000,
+    maxTokens: 2048,
+    maxContinuations: 1,
+    maxSources: 8
+  },
   conversation: {
     responseTargetMs,
     responseHardTimeoutMs,
-    deliveryReserveMs: Math.min(4_000, positiveInteger(process.env.BOT_DELIVERY_RESERVE_MS, 4_000)),
+    deliveryReserveMs,
     classifierTimeoutMs: positiveInteger(process.env.BOT_CLASSIFIER_TIMEOUT_MS, 2500),
     plannerStageTimeoutMs: positiveInteger(process.env.BOT_PLANNER_STAGE_TIMEOUT_MS, 6000),
     historyTimeoutMs: positiveInteger(process.env.BOT_HISTORY_TIMEOUT_MS, 1500),
-    stateTimeoutMs: positiveInteger(process.env.BOT_STATE_TIMEOUT_MS, 2500),
+    stateTimeoutMs: positiveInteger(process.env.BOT_STATE_TIMEOUT_MS, 5000),
+    handoffStateTimeoutMs: positiveInteger(process.env.BOT_HANDOFF_STATE_TIMEOUT_MS, 5000),
     stateSaveTimeoutMs: positiveInteger(process.env.BOT_STATE_SAVE_TIMEOUT_MS, 1500),
     typingTimeoutMs: positiveInteger(process.env.BOT_TYPING_TIMEOUT_MS, 1250),
     typingStopTimeoutMs: positiveInteger(process.env.BOT_TYPING_STOP_TIMEOUT_MS, 1500),
-    sendTimeoutMs: positiveInteger(process.env.BOT_SEND_TIMEOUT_MS, 3000),
+    sendTimeoutMs,
     answerEffort: effortLevel(process.env.BOT_ANSWER_EFFORT, 'medium'),
     plannerEffort: effortLevel(process.env.BOT_PLANNER_EFFORT, 'low'),
     structuredAnswers: booleanValue(process.env.BOT_STRUCTURED_ANSWERS, true),

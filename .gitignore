@@ -10,5 +10,6 @@ coverage/
 zcli.apps.config.json
 navbar/dist/
 navbar/tmp/
+/dist/
 /Archive.zip
 docs/

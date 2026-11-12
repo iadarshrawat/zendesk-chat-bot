@@ -9,6 +9,8 @@
   "description": "Zendesk Sunshine bot, knowledge retrieval and two-hour session monitoring",
   "scripts": {
     "start": "node index.js",
+    "build:production": "node scripts/packageProduction/index.js",
+    "test": "node --test",
     "db:migrate": "node scripts/migrate/index.js",
     "db:check": "node scripts/checkSqlServerConnection/index.js",
     "diagnose": "node scripts/diagnoseInbox/index.js",
@@ -16,10 +18,10 @@
     "monitor:import": "node scripts/importMonitoringHistory/index.js",
     "monitor:intents": "node scripts/backfillMonitoringIntents/index.js",
     "check": "node --check index.js && node --check src/common/cron/index.js && node --check src/loaders/database/sql/index.js && node --check src/models/schema/index.js && node --check src/services/monitoring/report/index.js && node --check src/models/monitoring/index.js && node --check src/services/monitoring/worker/index.js && node --check src/models/inbox/index.js && node --check src/models/conversationState/index.js && node --check scripts/checkSqlServerConnection/index.js",
-    "knowledge:validate:mr-brand": "node scripts/ingestKnowledge/index.js --source knowledge/mr-brand --brand-key mr-brand --allow-missing-manuals --validate-only",
-    "knowledge:validate:comfort-zone": "node scripts/ingestKnowledge/index.js --source knowledge/comfort-zone --brand-key comfort-zone --validate-only",
-    "knowledge:ingest:mr-brand": "node scripts/ingestKnowledge/index.js --source knowledge/mr-brand --brand-key mr-brand --allow-missing-manuals",
-    "knowledge:ingest:comfort-zone": "node scripts/ingestKnowledge/index.js --source knowledge/comfort-zone --brand-key comfort-zone"
+    "data:validate:mr-brand": "node scripts/ingestKnowledge/index.js --source data/seed/Mr_Brand_RAG_Complete/data/Mr_Brand_RAG_Ready.zip --brand-key mr-brand --allow-missing-manuals --validate-only",
+    "data:validate:comfort-zone": "node scripts/ingestKnowledge/index.js --source data/seed/Comfort_Zone_RAG_Updated.zip --brand-key comfort-zone --validate-only",
+    "data:ingest:mr-brand": "node scripts/ingestKnowledge/index.js --source data/seed/Mr_Brand_RAG_Complete/data/Mr_Brand_RAG_Ready.zip --brand-key mr-brand --allow-missing-manuals",
+    "data:ingest:comfort-zone": "node scripts/ingestKnowledge/index.js --source data/seed/Comfort_Zone_RAG_Updated.zip --brand-key comfort-zone"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.98.0",

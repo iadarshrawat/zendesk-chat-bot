@@ -31,6 +31,10 @@ function isSafetyDataSheetPath(relativePath) {
   return /(^|\/)safety-data-sheets(\/|$)/i.test(relativePath.replace(/\\/g, '/'));
 }
 
+function isCatalogProfilePath(relativePath) {
+  return /(^|\/)catalog-profiles(\/|$)/i.test(relativePath.replace(/\\/g, '/'));
+}
+
 function productsFromCatalogMatch(match) {
   if (match.products?.length) {
     return match.products;
@@ -155,6 +159,17 @@ function buildDocumentChunkRecords(document, chunks, embeddings, brandKey, inges
     materials: uniqueValues(products.flatMap(product => product.materials || [])),
     colors: uniqueValues(products.flatMap(product => product.colors || [])),
     ingredientNames,
+    originalSourcePath: chunk.originalSourcePath || document.sourceMetadata?.suppliedPath || null,
+    sourceFileSha256: document.sourceMetadata?.suppliedFileSha256 || null,
+    sourcePdfName: document.sourceMetadata?.pdfFileName || null,
+    referencedOriginalPdfSha256: document.sourceMetadata?.pdfSha256 || null,
+    sourceRevisionLines: document.sourceMetadata?.printedRevisionLines || [],
+    originalPageStart: chunk.originalPageStart ?? null,
+    originalPageEnd: chunk.originalPageEnd ?? null,
+    pageReferenceKind: chunk.pageReferenceKind || null,
+    qualityStatus: chunk.qualityStatus || null,
+    qualityFlags: chunk.qualityFlags || [],
+    sourceReview: document.sourceReview || null,
     sectionNumber: chunk.sectionNumber,
     sectionTitle: chunk.sectionTitle,
     pageStart: chunk.pageStart,
@@ -247,14 +262,17 @@ function buildPackagePlan(files, sourceRoot, catalog, { requireManuals = true } 
     if (path.basename(relativePath).toLowerCase() === 'brand.json') {
       continue;
     }
-    if (isSafetyDataSheetPath(relativePath)) {
+    if (isSafetyDataSheetPath(relativePath) || isCatalogProfilePath(relativePath)) {
+      const catalogProfile = isCatalogProfilePath(relativePath);
+      const documentType = catalogProfile ? 'product_catalog' : 'safety_data_sheet';
+      const pathField = catalogProfile ? 'catalogProfilePaths' : 'safetyDataSheetPaths';
       const match = matchProductCatalogEntryDetailed(filePath, catalog.products, {
         relativePath,
-        documentType: 'safety_data_sheet'
+        documentType
       });
       const matchedProducts = productsFromCatalogMatch(match);
       if (!matchedProducts.length) {
-        throw new Error(`Safety data sheet ${relativePath} is not linked to a product. Add its exact safetyDataSheetPaths entry to products.json.`);
+        throw new Error(`Document ${relativePath} is not linked to a product. Add its exact ${pathField} entry to products.json.`);
       }
       plans.push({
         filePath,
@@ -262,7 +280,7 @@ function buildPackagePlan(files, sourceRoot, catalog, { requireManuals = true } 
         productMetadata: matchedProducts[0],
         productMetadataList: matchedProducts,
         catalogMatchMethod: match.method,
-        documentType: 'safety_data_sheet',
+        documentType,
         documentScope: 'product'
       });
       continue;
@@ -301,7 +319,7 @@ function buildPackagePlan(files, sourceRoot, catalog, { requireManuals = true } 
       continue;
     }
     throw new Error(
-      `Unsupported package document location: ${relativePath}. Use manuals/, safety-data-sheets/, or policies/.`
+      `Unsupported package document location: ${relativePath}. Use manuals/, safety-data-sheets/, catalog-profiles/, or policies/.`
     );
   }
 
@@ -312,7 +330,16 @@ function buildPackagePlan(files, sourceRoot, catalog, { requireManuals = true } 
   const availableSafetyDataSheets = new Set(
     plans.filter(plan => plan.documentType === 'safety_data_sheet').map(plan => plan.relativePath.toLowerCase())
   );
+  const availableCatalogProfiles = new Set(
+    plans.filter(plan => plan.documentType === 'product_catalog').map(plan => plan.relativePath.toLowerCase())
+  );
   for (const product of catalog.products) {
+    for (const configuredPath of product.catalogProfilePaths || []) {
+      const normalizedConfiguredPath = configuredPath.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+      if (!availableCatalogProfiles.has(normalizedConfiguredPath)) {
+        throw new Error(`Configured catalogProfilePath does not exist for ${product.productId}: ${configuredPath}`);
+      }
+    }
     for (const configuredPath of product.safetyDataSheetPaths || []) {
       const normalizedConfiguredPath = configuredPath.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
       if (!availableSafetyDataSheets.has(normalizedConfiguredPath)) {
@@ -334,7 +361,7 @@ function buildPackagePlan(files, sourceRoot, catalog, { requireManuals = true } 
     }
   }
   if (!plans.length) {
-    throw new Error('The brand package contains no manual, safety data sheet, or policy documents');
+    throw new Error('The brand package contains no manual, safety data sheet, catalog profile, or policy documents');
   }
 
   return { plans, manualsByProduct };
@@ -455,6 +482,7 @@ export async function ingestKnowledgePath(sourcePath, options = {}) {
     products: catalog.products.length,
     manuals: plans.filter(plan => plan.documentType === 'product_manual').length,
     safetyDataSheets: plans.filter(plan => plan.documentType === 'safety_data_sheet').length,
+    catalogProfiles: plans.filter(plan => plan.documentType === 'product_catalog').length,
     sharedManuals: results.filter(result => result.sharedProductManual).length,
     policies: plans.filter(plan => plan.documentType === 'brand_policy').length,
     documents: documents.length,

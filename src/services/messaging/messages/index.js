@@ -7,8 +7,8 @@ import {
 } from '../../../api/sunshine/conversations/index.js';
 import { requestOptions } from '../../../api/request/index.js';
 import { RAG_CONFIG } from '../../../config/rag/index.js';
-import { checkResponseBudget, getResponseBudget, runBudgetedIO, runWithDeadline } from '../../../common/utils/responseBudget/index.js';
-import { startStage } from '../../../common/utils/timingLogger/index.js';
+import { checkResponseBudget, getResponseBudget, runWithDeadline } from '../../../common/utils/responseBudget/index.js';
+import { safeErrorMetadata, startStage } from '../../../common/utils/timingLogger/index.js';
 import { getSupportBrandByWidgetId } from '../../../config/brands/index.js';
 import { customerMessages } from '../../../lib/message/index.js';
 
@@ -50,10 +50,17 @@ function buildTextMessage(message) {
  * @returns {Promise<Object>} The Sunshine response data; propagates the original delivery error.
  */
 export async function sendSunshineMessage(conversationId, message, options = {}) {
+  const requestDeadline = {
+    stage: 'sunshine.message_send',
+    timeoutCode: 'SUNSHINE_SEND_TIMEOUT',
+    ...options,
+    timeoutMs: options.timeoutMs ?? RAG_CONFIG.conversation.sendTimeoutMs ?? 10_000
+  };
+  let postStarted = false;
   const span = startStage('sunshine.message_send', {
     conversationId,
     replyChars: typeof message === 'string' ? message.length : message?.text?.length || 0,
-    timeoutMs: options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+    timeoutMs: requestDeadline.timeoutMs
   });
 
   try {
@@ -64,8 +71,11 @@ export async function sendSunshineMessage(conversationId, message, options = {})
     const sunshineClient = createSunshineClient();
     const payload = buildTextMessage(message);
     const response = await runWithDeadline(
-      ({ signal, timeoutMs }) => postConversationMessage(sunshineClient, conversationId, payload, requestOptions(signal, timeoutMs)),
-      options
+      ({ signal, timeoutMs }) => {
+        postStarted = true;
+        return postConversationMessage(sunshineClient, conversationId, payload, requestOptions(signal, timeoutMs));
+      },
+      requestDeadline
     );
 
     span.end({ httpStatus: response.status });
@@ -75,10 +85,13 @@ export async function sendSunshineMessage(conversationId, message, options = {})
     span.fail(error);
     // A POST without a definitive response may already have been delivered.
     // The inbox must quarantine it instead of automatically posting twice.
-    markDeliveryUncertain(error);
+    if (postStarted) markDeliveryUncertain(error);
+    else error.deliveryUncertain = false;
     console.error('Failed to send Sunshine message', {
-      status: error.response?.status,
-      message: error.message
+      ...safeErrorMetadata(error),
+      timeoutMs: requestDeadline.timeoutMs,
+      postStarted,
+      deliveryUncertain: error.deliveryUncertain === true
     });
     throw error;
   }
@@ -161,7 +174,7 @@ export async function sendTypingIndicator(conversationId, state = 'start', _user
           signal,
           timeoutMs
         }),
-      options
+      { ...options, stage: isStarting ? 'sunshine.typing_start' : 'sunshine.typing_stop', timeoutCode: 'SUNSHINE_TYPING_TIMEOUT' }
     );
 
     span.end({ httpStatus: response.status });
@@ -169,7 +182,7 @@ export async function sendTypingIndicator(conversationId, state = 'start', _user
     return response.data;
   } catch (error) {
     span.fail(error);
-    console.warn('Failed to send typing indicator:', error.response?.status, error.message);
+    console.warn('Typing indicator unavailable', safeErrorMetadata(error));
 
     return null;
   }
@@ -182,21 +195,25 @@ export async function sendTypingIndicator(conversationId, state = 'start', _user
  * @returns {Promise<string>} Safe recent conversation text, or the existing empty fallback on fetch failure.
  */
 export async function getConversationHistory(conversationId, { beforeMessageId = null } = {}) {
+  const budget = getResponseBudget();
+  const timeoutMs = budget
+    ? Math.min(budget.remaining(), RAG_CONFIG.conversation?.historyTimeoutMs ?? 1500)
+    : DEFAULT_REQUEST_TIMEOUT_MS;
   const span = startStage('sunshine.history', {
     conversationId,
-    timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS
+    timeoutMs
   });
 
   try {
     const client = createSunshineClient();
-    const timeoutMs = getResponseBudget() ? (RAG_CONFIG.conversation?.historyTimeoutMs ?? 1500) : DEFAULT_REQUEST_TIMEOUT_MS;
-    const response = await runBudgetedIO(
+    budget?.check();
+    const response = await runWithDeadline(
       ({ signal, timeoutMs: boundedTimeoutMs }) =>
         fetchConversationMessages(client, conversationId, {
           signal,
           timeoutMs: boundedTimeoutMs
         }),
-      timeoutMs
+      { timeoutMs, signal: budget?.signal, stage: 'sunshine.history', timeoutCode: 'SUNSHINE_HISTORY_TIMEOUT' }
     );
 
     let messages = Array.isArray(response.data.messages) ? response.data.messages : [];
@@ -239,7 +256,7 @@ export async function getConversationHistory(conversationId, { beforeMessageId =
   } catch (error) {
     span.fail(error);
     checkResponseBudget();
-    console.error('History fetch failed:', error.message);
+    console.warn('Conversation history unavailable; continuing with saved case state', safeErrorMetadata(error));
 
     return '';
   }

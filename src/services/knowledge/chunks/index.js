@@ -190,7 +190,13 @@ function resolveDocumentSections({ text, sections, pages }) {
         sectionTitle: normalizeSectionTitle(section.sectionTitle || section.title, `Section ${index + 1}`),
         pageStart: section.pageStart ?? section.pageNumber ?? null,
         pageEnd: section.pageEnd ?? section.pageNumber ?? null,
-        content: String(section.content || '').trim()
+        content: String(section.content || '').trim(),
+        originalSourcePath: section.sourcePath || null,
+        originalPageStart: section.originalPageStart ?? null,
+        originalPageEnd: section.originalPageEnd ?? null,
+        pageReferenceKind: section.pageReferenceKind || null,
+        qualityStatus: section.qualityStatus || null,
+        qualityFlags: section.qualityFlags || []
       }))
       .filter(section => section.content);
   }
@@ -240,10 +246,7 @@ function chunkSection(section, wordsPerChunk, overlapWords) {
     const last = words[Math.min(start + size, words.length) - 1];
     const body = section.content.slice(words[start].index, last.index + last[0].length).trim();
     chunks.push({
-      sectionNumber: section.sectionNumber,
-      sectionTitle: section.sectionTitle,
-      pageStart: section.pageStart,
-      pageEnd: section.pageEnd,
+      ...section,
       content: body
     });
     if (start + size >= words.length) {
@@ -308,6 +311,11 @@ export function chunkDocument({ text, sections, pages, title, product, products,
       productIds.length && `Product ID${productIds.length > 1 ? 's' : ''}: ${productIds.join(', ')}`,
       alternateProductIds.length && `Alternate item numbers: ${alternateProductIds.join(', ')}`,
       modelIds.length && `Model numbers: ${modelIds.join(', ')}`,
+      chunk.originalSourcePath && `Supplied source: ${chunk.originalSourcePath}`,
+      chunk.pageReferenceKind && `Page reference kind: ${chunk.pageReferenceKind}`,
+      chunk.originalPageStart && `Original source page marker: ${chunk.originalPageStart}`,
+      chunk.qualityStatus && `Source quality: ${chunk.qualityStatus}`,
+      chunk.qualityFlags?.length && `Source flags: ${chunk.qualityFlags.join(', ')}`,
       pageLabel(chunk),
       chunk.sectionTitle && `Section: ${chunk.sectionTitle}`
     ]

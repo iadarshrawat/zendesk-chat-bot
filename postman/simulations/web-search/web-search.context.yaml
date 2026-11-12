@@ -1,0 +1,51 @@
+purpose:
+  stands_in_for: Anthropic Messages API with native web search and Sunshine Conversations message delivery.
+  unblocks: Local verification of document follow-ups, production reply generation, SDK/Axios HTTP transport and single-message delivery without real customer messages or paid provider calls.
+assumptions:
+  - id: native-search-contract
+    status: supported
+    claim: Basic web search returns source-result blocks and native citations, and pause_turn requires unchanged assistant content in the next request.
+    reason: These shapes and continuation requirements are documented by Anthropic; the synthetic mock models the fields used by this application.
+    verification: On 2026-11-09 read the provider web-search contract and ran test/webSearchHttp.test.js against Postman CLI 1.84.0. The real SDK resumed a paused response with unchanged encrypted content. This establishes caller behavior against the synthetic contract, not live provider behavior.
+    source: https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool
+    updated_at: 2026-11-09
+  - id: caller-fallback-routing
+    status: supported
+    claim: Under the modeled responses, the production reply generator searches after a RAG evidence gap, validates the new evidence, and keeps source references internal; an explicitly requested manual link is preserved. Local answers and required clarification avoid web search.
+    reason: The production generator and Anthropic SDK made real HTTP calls to the simulation. Only the knowledge-store retrieval was substituted with synthetic local results.
+    verification: On 2026-11-09 the original six HTTP checks passed with automatic source links. Following the user's revised requirements, removed the automatic source footer and added portfolio scope and an explicit manual case. All seven updated HTTP checks passed, covering hidden sources, a requested manual link, multi-brand prompt context, local success, clarification, HTTP 429, HTTP 200 tool errors/empty results, encrypted continuation and allowed/disallowed domains. Simulation request events confirmed POST /v1/messages calls. The updated normal suite separately passed 39 tests, including twelve manufacturer names in one Mr Brand tenant; its HTTP test was skipped there and run explicitly against the simulation. No live API calls were made, so model compliance with the prompt is not established by the synthetic responses.
+    source: test/webSearchHttp.test.js and test/webSearchFallback.test.js; run commands in README.md under Web search fallback.
+    updated_at: 2026-11-09
+  - id: mock-provenance
+    status: supported
+    claim: This simulation uses a locally authored public-provider contract mock, not an owning team's published mock.
+    reason: Postman workspace status failed with SecItemCopyMatching -50, so authenticated owner discovery was skipped. Local simulation did not require workspace access.
+    verification: On 2026-11-09 read the provider documentation, authored the modeled responses in postman/mocks/anthropic-web-search/default.js, and observed matching simulation request events and caller outcomes. Synthetic responses do not establish real product facts or service availability.
+    source: postman/mocks/anthropic-web-search/default.js and https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool
+    updated_at: 2026-11-09
+  - id: inconsistent-clarification-metadata
+    status: supported
+    claim: Under the modeled valid-JSON responses, inconsistent clarification control fields are normalized locally without breaking source validation. Knowledge gaps reach local recovery and web research, and real clarifications retain their visible question.
+    reason: Reproduced four failing parser cases before the fix. The six local control-field regressions now pass, and the production generator/SDK exercised the same shapes over HTTP.
+    verification: On 2026-11-09 all 51 local tests and nine explicit HTTP simulation checks passed. The added HTTP cases cover insufficient/customer/null on initial and recovery answers, answered/customer/null, and clarify/customer/null. Observed one web request for each knowledge-gap case with no format-repair requests. Other tests cover real overall-deadline cancellation and independent SQL/history/typing stage timeouts. Read-only SQL diagnostics independently confirmed connectivity and approximately 2.9-second first state/handoff lookups versus the former 2.5-second read cap; warm lookups were approximately 630 ms. Read limits were raised to five seconds, preserving the overall deadline and authoritative handoff failure behavior. No live Anthropic call was made.
+    source: test/replyControls.test.js, test/operationTimeouts.test.js and test/webSearchHttp.test.js; README.md documents timeout settings and log codes.
+    updated_at: 2026-11-09
+  - id: live-account-search-access
+    status: unknown
+    claim: The deployment account and configured Claude model can execute web search within the customer response deadline.
+    reason: No live provider request has been made; simulation cannot establish account access, real search quality or latency.
+    verification: Pending a deployed-account smoke test with a public product question.
+    source: src/services/rag/webSearch/index.js
+    updated_at: 2026-11-09
+  - id: document-followups-and-single-send
+    status: supported
+    claim: Under the synthetic scenarios, known-product manual clarifications reach web research with the saved product, sheet references preserve their document type, and delayed/uncertain message acknowledgements never cause automatic duplicate sends.
+    reason: The production reply pipeline used the real Claude SDK over local HTTP; production customer-message delivery used real Axios over local HTTP. SQL, handoff actions and answer generation were substituted only where needed to isolate delivery behavior.
+    verification: On 2026-11-10 all 56 local tests and 15 explicit HTTP checks passed. The manual-clarification scenario searched once with the customer-supplied product and returned its document link. Local tests covered manual/search/specification-sheet follow-ups and genuine missing identity. A 3.5-second Sunshine acknowledgement succeeded under the new ten-second cap. An accepted POST whose acknowledgement exceeded a shortened test timeout was recorded once and quarantined by the actual inbox; a confirmation failure after an acknowledged POST likewise prevented replay. No real customer message or live Anthropic request was sent. This establishes caller behavior against modeled responses, not live model compliance or provider latency guarantees.
+    source: test/documentFollowups.test.js, test/webSearchHttp.test.js and test/deliveryHttp.test.js; Sunshine payload guidance at https://developer.zendesk.com/documentation/conversations/messaging-platform/programmable-conversations/structured-messages/
+    updated_at: 2026-11-10
+fingerprints:
+  - id: web-search-2026-11-09
+    date: 2026-11-09
+    commit: 3fb6217f000daa89eda192be53649873c182d158 (dirty working tree, including pre-existing user changes)
+    cli: 1.84.0

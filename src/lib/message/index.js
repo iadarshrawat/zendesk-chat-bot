@@ -5,8 +5,12 @@ export const customerMessages = Object.freeze({
   brandUnknown: "I couldn't identify the support brand for this conversation. Please ask to connect to an agent.",
   timeout: "I couldn't confirm a reliable answer in time. Please try again, or ask to connect to an agent.",
   answerUnavailable: "I'm having trouble preparing a response. Please try again, or ask to connect to an agent.",
-  agentOffer: 'Would you like help from a human agent? If you agree, I will ask for the details needed to request support.',
-  followUpAgentOffer: 'Would you like a human agent to follow up? If you agree, I will ask for the details needed to request support.',
+  supportHere: 'You can request help from our support team here in this chat.',
+  missingAccessoryProductQuestion: 'Which product or model is the missing part or accessory for?',
+  missingAccessoryReview: product =>
+    `For the missing part or accessory for ${product}, our support team needs to review replacement options and verify any applicable warranty coverage. Availability, coverage and any cost still need confirmation.`,
+  agentOffer: "If you'd like, I can help you connect with our support team here. Would you like to continue? I'll ask for the details needed to request support.",
+  followUpAgentOffer: "If you'd like, I can help request an agent follow-up for you here. Would you like to continue? I'll ask for the details needed to request support.",
   formPrompt: 'To request help from an agent, complete and submit the form below. Sending a chat message does not submit the form.',
   followUpFormPrompt:
     'To request follow-up from an agent, complete and submit the form below. Sending a chat message does not submit the form.',
@@ -30,8 +34,9 @@ export const customerMessages = Object.freeze({
   handoffCancelled: 'Your pending agent request is cancelled. What else can I help you with?',
   outsideHours: 'Our live agents are unavailable outside business hours. Please try again during business hours.',
   evidenceGap: "I couldn't verify enough information to give reliable guidance on that request.",
+  documentUnavailable: 'I could not find a verified public link for the requested document.',
   invalidAnswer: "I'm having trouble preparing a reliable response. Please try again, or ask to connect to an agent.",
-  knowledgeUnavailable: "I can't access the information needed to confirm that right now. Please try again, or ask to connect to an agent.",
+  knowledgeUnavailable: "I couldn't access the information needed to verify the next step right now. Please try again shortly.",
   confirmationButtons: ['✅ Yes, Connect me to Agent', '❌ No, Cancel'],
   followUpConfirmationButtons: ['✅ Yes, Request agent follow-up', '❌ No, Cancel']
 });

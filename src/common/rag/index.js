@@ -5,3 +5,5 @@ export * from './normalization/index.js';
 export * from './productIdentity/index.js';
 export * from './queryEmbeddingCache/index.js';
 export * from './queryPlan/index.js';
+export * from './documentRequest/index.js';
+export * from './supportResolution/index.js';

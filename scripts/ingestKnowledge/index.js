@@ -56,9 +56,10 @@ Supported brand keys:
 
 Required package structure:
   products.json       One structured product catalog
-  manuals/            Product manuals; every file must resolve to one or more catalog products
+  manuals/            Product PDF or prepared JSON manuals linked to catalog products
   safety-data-sheets/  Product SDS files; link each exact path in safetyDataSheetPaths
-  policies/           Optional brand-wide support, return, and warranty documents
+  catalog-profiles/    Optional prepared product JSON linked through catalogProfilePaths
+  policies/            Optional brand-wide support, return, and warranty documents
 
 Options:
   --source                 Extracted brand directory or ZIP file
@@ -68,9 +69,10 @@ Options:
   --help                   Show this help
 
 Examples:
-  npm run ingest -- --source ./knowledge/mrbrands.zip --brand-key mr-brand --validate-only
-  npm run ingest -- --source ./knowledge/mrbrands.zip --brand-key mr-brand
-  npm run ingest -- --source ./knowledge/comfort-zone.zip --brand-key comfort-zone`);
+  npm run data:validate:mr-brand
+  npm run data:validate:comfort-zone
+  npm run data:ingest:mr-brand
+  npm run data:ingest:comfort-zone`);
 }
 
 /**

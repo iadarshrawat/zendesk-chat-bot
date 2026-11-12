@@ -20,14 +20,14 @@ function canRetryRead(sql) {
  * @param {Object} pool - SQL connection pool.
  * @param {string} sql - Parameterized SQL statement to execute.
  * @param {Object} parameters - Named SQL parameter values.
- * @param {Object} options - Options: timeoutMs, signal, retryRead, onRetry, parameterTypes, stage.
+ * @param {Object} options - Timeout, cancellation, read-only retries, parameter types and stage-specific timeout code.
  * @returns {Promise<Object>} The SQL driver's result; rejects with the original or deadline error.
  */
 export async function executeBoundedSql(
   pool,
   sql,
   parameters,
-  { timeoutMs, signal, retryRead = false, onRetry, parameterTypes = {}, stage = 'mssql.operation' } = {}
+  { timeoutMs, signal, retryRead = false, onRetry, parameterTypes = {}, stage = 'mssql.operation', timeoutCode } = {}
 ) {
   if (parameters != null && (typeof parameters !== 'object' || Array.isArray(parameters))) {
     throw new TypeError('SQL parameters must be an object keyed by parameter name');
@@ -89,6 +89,6 @@ export async function executeBoundedSql(
         }
       }
     },
-    { timeoutMs, signal, stage }
+    { timeoutMs, signal, stage, timeoutCode }
   );
 }

@@ -14,8 +14,15 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function modelIdentifiers(product) {
+  // Existing published catalogs can have empty modelIds while still retaining
+  // an explicit model in specifications. Resolve those records without a rewrite.
+  return [...(product.modelIds || []), product.specifications?.model, product.specifications?.modelSeries]
+    .filter(value => typeof value === 'string' && value.trim());
+}
+
 function productIdentityValues(product) {
-  return [product.productId, ...(product.alternateProductIds || []), ...(product.modelIds || []), product.productName];
+  return [product.productId, ...(product.alternateProductIds || []), ...modelIdentifiers(product), product.productName];
 }
 
 /**
@@ -25,7 +32,7 @@ function productIdentityValues(product) {
  * @returns {boolean} Whether the identifier appears as a valid product reference.
  */
 function hasIdentifierInText(product, normalizedReference) {
-  return [product.productId, ...(product.alternateProductIds || []), ...(product.modelIds || [])].some(identifier => {
+  return [product.productId, ...(product.alternateProductIds || []), ...modelIdentifiers(product)].some(identifier => {
     const normalizedIdentifier = normalizeIdentity(identifier);
     if (!normalizedIdentifier) {
       return false;

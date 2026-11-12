@@ -92,7 +92,7 @@ export async function createQueryPlan(question, options = {}) {
     }
 
     return measureSyncStage('planner.parse', () => ({
-      ...normalizeQueryPlan(parseJsonObject(responseText(response)), question),
+      ...normalizeQueryPlan(parseJsonObject(responseText(response)), question, options),
       plannerSource: 'llm'
     }));
   } catch (error) {

@@ -8,21 +8,22 @@ This is one complete backend project folder. Run commands from the folder contai
 
    ```bash
    npm run check
-   npm run knowledge:validate:mr-brand
-   npm run knowledge:validate:comfort-zone
+   npm test
+   npm run data:validate:mr-brand
+   npm run data:validate:comfort-zone
    ```
 
 4. For a new database or an upgrade requiring migrations, check the configured SQL Server target with `npm run db:check`. Review `migrations/`, then run `npm run db:migrate -- --confirm-target "YourDatabase.dbo"`, substituting the actual database/schema and optional table prefix. See the detailed setup guide before running it against an existing installation.
-5. With your existing Cosmos and Voyage settings configured, publish the MR Brands knowledge folder:
+5. With your existing Cosmos and Voyage settings configured, publish the supplied MR Brands data package:
 
    ```bash
-   npm run knowledge:ingest:mr-brand
+   npm run data:ingest:mr-brand
    ```
 
-   Publish the separate Comfort Zone folder only when you intend to initialize or replace that brand snapshot:
+   Publish the separate Comfort Zone data package when updating that brand snapshot:
 
    ```bash
-   npm run knowledge:ingest:comfort-zone
+   npm run data:ingest:comfort-zone
    ```
 
 6. Run `npm start`. Test `http://localhost:4000/health/live` and `http://localhost:4000/health/ready` if using the default port.
@@ -31,6 +32,15 @@ This is one complete backend project folder. Run commands from the folder contai
 
 Read [docs/END_TO_END_SETUP.md](docs/END_TO_END_SETUP.md) for the configuration groups, SQL target format, upload behavior, widget authentication, monitoring and deployment steps.
 
-Use [knowledge/mr-brand/products.json](knowledge/mr-brand/products.json) to edit the MR Brands catalog. Put approved SDS files under `knowledge/mr-brand/safety-data-sheets/` and link their exact relative paths in `safetyDataSheetPaths`.
+Use the existing packages under [data/](data/README.md) as the single ingestion source:
 
-Open [reference/sds/START_HERE.html](reference/sds/START_HERE.html) for all 140 original and extracted safety sheets. Nine files covering `01682`, `01683`, `32061`, `32063` and `CZ12570` remain outside the active knowledge folder until reviewed. The source files and review notes are included.
+- MR Brands: `data/seed/Mr_Brand_RAG_Complete/data/Mr_Brand_RAG_Ready.zip`.
+- Comfort Zone: `data/seed/Comfort_Zone_RAG_Updated.zip`.
+
+To edit a package, extract it into a temporary working directory, update its `products.json` and applicable documents, and replace the complete ZIP at the same path. Keep exact relative `manualPaths`, `safetyDataSheetPaths` and `catalogProfilePaths` links. Run the matching `data:validate:*` command before publishing. The ingestion command extracts archives temporarily and cleans up its extraction directory afterward.
+
+Product documentation links are stored separately from local document paths: `manualUrls` contains manual downloads, `safetyDataSheetUrls` contains SDS downloads, and `documentationUrl` / `supportArticleUrls` contains support pages. Typed `documentLinks` retains model and revision details for selecting the applicable document. The supplied links are included in both catalogs and passed through product retrieval to the answer model.
+
+After changing a data package, publish it with the matching `data:ingest:*` command. Ingesting Comfort Zone alone does not update MR Brands item `123774` / model `CZ6C`. Verify by asking for its manual, then following up with “please give me that URL”; the reply should include a supplied direct manual link. If the product has only a support article, the reply should identify it as a support page. Missing links must not be guessed.
+
+Open [reference/sds/START_HERE.html](reference/sds/START_HERE.html) for all 140 original and extracted safety sheets. Nine files covering `01682`, `01683`, `32061`, `32063` and `CZ12570` remain outside the ingestion package until reviewed. The source files and review notes are included.

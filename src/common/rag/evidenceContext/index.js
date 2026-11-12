@@ -1,6 +1,16 @@
 import { createHash } from 'node:crypto';
 import { stableStringify } from '../../utils/json/index.js';
 
+const DOCUMENT_LINK_FIELDS = [
+  'documentationUrl',
+  'supportArticleUrls',
+  'manualUrls',
+  'safetyDataSheetUrls',
+  'documentUrls',
+  'documentLinks',
+  'documentationLinkStatus'
+];
+
 const PRODUCT_FIELDS = [
   'productId',
   'alternateProductIds',
@@ -26,6 +36,7 @@ const PRODUCT_FIELDS = [
   'availability',
   'manualPaths',
   'safetyDataSheetPaths',
+  ...DOCUMENT_LINK_FIELDS,
   'upc'
 ];
 
@@ -33,7 +44,17 @@ const IDENTITY_FIELDS = new Set(['productId', 'productName', 'modelIds', 'altern
 
 // General discovery needs identities and practical selection facts. Detailed
 // or constrained requests keep the full evidence so qualifiers are not lost.
-const DISCOVERY_FIELDS = new Set([...IDENTITY_FIELDS, 'category', 'productUse', 'useCases', 'features', 'price']);
+// Keep typed links and their applicability metadata even in compact discovery
+// evidence so a request for product links never depends on vector chunk ranking.
+const DISCOVERY_FIELDS = new Set([
+  ...IDENTITY_FIELDS,
+  ...DOCUMENT_LINK_FIELDS,
+  'category',
+  'productUse',
+  'useCases',
+  'features',
+  'price'
+]);
 const DISCOVERY_FILTERS = new Set(['productName', 'manufacturerBrand', 'category', 'productUse']);
 
 /**
@@ -53,7 +74,7 @@ function useDiscoveryFields(plan) {
 }
 
 const SELECTION_GUIDANCE =
-  'Give 3–5 supported options at most, fewer if appropriate; one short practical reason per option. Do not assume suitability, price, noise level, stock, or any unstated requirement. Respect the requested number and comparisons; ask one useful question if needed. State that this is a shortlist, not all matching products.';
+  'When no count is requested, normally give 3–5 supported options or fewer with one short practical reason each. Honor explicit quantities, complete-list requests and comparisons. Do not assume suitability, price, noise level, stock or unstated requirements; clarify only an essential missing detail. Disclose when results are a partial shortlist.';
 const COMPLETE_ANSWER_GUIDANCE =
   'Answer the requested scope concisely. Preserve requested comparisons, complete-list requests, exact specifications, prerequisites, exceptions and applicable manual steps. Never shorten by omitting a necessary condition or instruction.';
 

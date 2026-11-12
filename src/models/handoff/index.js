@@ -4,6 +4,8 @@ import { getPool } from '../../loaders/database/sql/index.js';
 import { sqlTable } from '../schema/index.js';
 import { executeBoundedSql } from '../../common/utils/boundedSql/index.js';
 import { measureStage } from '../../common/utils/timingLogger/index.js';
+import { getResponseBudget } from '../../common/utils/responseBudget/index.js';
+import { RAG_CONFIG } from '../../config/rag/index.js';
 
 const SQL_TIMEOUT_MS = 2500;
 
@@ -52,13 +54,21 @@ function identityParameters(conversationId, webUserId) {
  */
 export async function loadHandoff(conversationId, webUserId) {
   const parameters = identityParameters(conversationId, webUserId);
+  const budget = getResponseBudget();
+  budget?.check();
   const result = await measureStage('handoff.state_load', () =>
     executeBoundedSql(
       getPool(),
       `SELECT * FROM ${sqlTable('bot_conversation_handoffs')}
       WHERE conversation_id = @conversation_id AND web_user_id = @web_user_id`,
       parameters,
-      { timeoutMs: SQL_TIMEOUT_MS, retryRead: true }
+      {
+        timeoutMs: RAG_CONFIG.conversation.handoffStateTimeoutMs ?? 5000,
+        signal: budget?.signal,
+        stage: 'mssql.handoff_load',
+        timeoutCode: 'MSSQL_HANDOFF_READ_TIMEOUT',
+        retryRead: true
+      }
     )
   );
   return handoffFromRow(result.recordset?.[0]);

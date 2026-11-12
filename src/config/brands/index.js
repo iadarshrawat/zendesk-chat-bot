@@ -132,7 +132,13 @@ export function resolveSupportBrand(value) {
  * @returns {string} Business context used by planning and answer prompts.
  */
 export function getSupportContext(brand) {
-  return resolveSupportBrand(brand)?.instructions?.trim() || process.env.BOT_CONTEXT?.trim() || '';
+  const supportBrand = resolveSupportBrand(brand);
+  const configuredContext = supportBrand?.instructions?.trim() || process.env.BOT_CONTEXT?.trim() || '';
+  const portfolioContext = supportBrand?.key === 'mr-brand'
+    ? 'Mr Brand is an umbrella support business covering more than ten product/manufacturer brands. There is no fixed short list of supported manufacturers. Catalog manufacturer names and example products are not an exhaustive support boundary. Handle public product questions for the requested manufacturer even when its records are absent from the local catalog; use insufficient/knowledge when evidence is missing so web research can run. Manufacturer names identify products within the Mr Brand support context and must not switch the conversation to another support tenant. Do not infer a specific commercial affiliation merely from a web result.'
+    : '';
+
+  return [configuredContext, portfolioContext].filter(Boolean).join('\n\n');
 }
 
 /**

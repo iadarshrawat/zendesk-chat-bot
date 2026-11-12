@@ -42,7 +42,7 @@ function canContinueWithoutSavedState(error, budget) {
     return true;
   }
 
-  return error?.code === 'BOT_RESPONSE_TIMEOUT' && error?.timeoutStage === 'mssql.state_load';
+  return ['MSSQL_STATE_READ_TIMEOUT', 'BOT_RESPONSE_TIMEOUT'].includes(error?.code) && error?.timeoutStage === 'mssql.state_load';
 }
 
 /**
@@ -62,13 +62,17 @@ export async function loadConversationState(conversationId, { db = getPool(), no
      * @returns {Promise<Object>} The SQL result containing saved state rows.
      */
     const readState = () => {
+      budget?.check();
       const query = `SELECT state_json FROM ${sqlTable('bot_conversation_state')}
          WHERE conversation_id = @conversation_id AND updated_at >= @cutoff`;
       const parameters = { conversation_id: conversationId, cutoff };
       const queryOptions = {
         retryRead: true,
         stage: 'mssql.state_load',
-        timeoutMs: Math.min(budget?.remaining() ?? Infinity, RAG_CONFIG.conversation.stateTimeoutMs ?? 2500),
+        timeoutCode: 'MSSQL_STATE_READ_TIMEOUT',
+        // The parent signal enforces the overall deadline. Keep the local timer
+        // separate so it cannot mislabel a hard-deadline race as a read timeout.
+        timeoutMs: RAG_CONFIG.conversation.stateTimeoutMs ?? 5000,
         signal: budget?.signal,
         onRetry: ({ error, attempt, maxRetries }) =>
           logStage('mssql.state_read_retry', {
@@ -84,6 +88,7 @@ export async function loadConversationState(conversationId, { db = getPool(), no
     const result = await measureStage('mssql.state_load', readState, { conversationId });
     rows = result.recordset || [];
   } catch (error) {
+    budget?.check();
     if (!canContinueWithoutSavedState(error, budget)) {
       throw error;
     }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { getSupportPolicy } from '../../config/brands/index.js';
+import { getSupportPolicy, getSupportBrandByWidgetId } from '../../config/brands/index.js';
 import { loadHandoff, saveHandoff } from '../../models/handoff/index.js';
 import { createSunshineClient } from '../../api/sunshine/client/index.js';
 import { passConversationControl, fetchSunshineConversation } from '../../api/sunshine/conversations/index.js';
@@ -13,7 +13,13 @@ import {
   needsFormHelp,
   asksHandoffStatus,
   hasUnsupportedHandoffClaim,
-  requestsAgentOffer
+  requestsAgentOffer,
+  recommendsSupportContact,
+  withoutTrailingAgentOffer,
+  recommendsOwnSupportContact,
+  withoutOwnSupportFormDirections,
+  asksForOwnSupportForm,
+  agentOfferClarification
 } from '../../common/messaging/handoff/index.js';
 import { customerMessages } from '../../lib/message/index.js';
 import { logStage, measureStage, safeErrorMetadata } from '../../common/utils/timingLogger/index.js';
@@ -27,6 +33,15 @@ const TRANSFER_STATES = new Set(['transferring', 'transfer_unknown', 'transferre
 const RETRY_REQUEST = /^(?:try again|retry|please retry|dobara|phir se)[.!\s]*$/i;
 const TRANSFER_SETTLE_MS = 30_000;
 const LEGACY_SUPPORT_POLICY = Object.freeze({ mode: 'live', followUpHours: 24 });
+
+function supportNamesFor(event) {
+  try {
+    return getSupportBrandByWidgetId(event.payload.conversation.brandId).aliases;
+  } catch {
+    // Unknown brands use the existing fallback; never infer another tenant.
+    return [];
+  }
+}
 
 /**
  * Keep an active attempt's saved policy; older requests retain their original live flow.
@@ -273,6 +288,10 @@ export async function handleHandoffEvent(event) {
   let state = event._handoff;
   const text = message.content?.text || message.content?.markdownText || '';
   const explicitAcceptance = confirmsAgentRequest(text, message.content?.payload);
+  const ourFormHelp = asksForOwnSupportForm(text, {
+    supportNames: supportNamesFor(event),
+    hasActiveRequest: ['offer_pending', 'offer_sending', 'form_pending', 'form_sending'].includes(state?.status)
+  });
   if (TRANSFER_STATES.has(state?.status)) {
     state = await reconcileTransfer(event);
     if (TRANSFER_STATES.has(state.status)) {
@@ -288,7 +307,8 @@ export async function handleHandoffEvent(event) {
   if (state?.status !== 'form_submitted' && state?.data.seenEventIds?.includes(eventId(event))) return true;
   const shortProductAnswer = acceptsAgentOffer(text) || /^(?:no(?: thanks| thank you)?|nahi|nahin|नहीं)[.!\s]*$/i.test(text.trim());
   const cancellationButton = cancelsAgentRequest('', message.content?.payload) || text === customerMessages.confirmationButtons[1];
-  if (state?.data.productQuestionPending && shortProductAnswer && !explicitAcceptance && !cancellationButton) return false;
+  const offerPending = ['offer_pending', 'offer_sending'].includes(state?.status);
+  if (!offerPending && state?.data.productQuestionPending && shortProductAnswer && !explicitAcceptance && !cancellationButton) return false;
   if (cancelsAgentRequest(text, message.content?.payload) && state && state.status !== 'cancelled') {
     await transition(event, { status: 'cancelled', data: { lastEventId: eventId(event) }, formMessageId: null, offerMessageId: null });
     await sendHandoffMessage(event, customerMessages.handoffCancelled);
@@ -319,7 +339,7 @@ export async function handleHandoffEvent(event) {
     }
   }
   if (['form_pending', 'form_sending'].includes(state?.status)) {
-    if (needsFormHelp(text) || (state.status === 'form_sending' && RETRY_REQUEST.test(text))) {
+    if (needsFormHelp(text) || ourFormHelp || (state.status === 'form_sending' && RETRY_REQUEST.test(text))) {
       await startIntake(event);
       return true;
     }
@@ -335,11 +355,19 @@ export async function handleHandoffEvent(event) {
     await sendBackendOffer(event);
     return true;
   }
+  if (['offer_pending', 'offer_sending'].includes(state?.status) && ourFormHelp) {
+    // The offer has not been accepted yet: show consent again instead of
+    // inventing a website form or treating a request for its location as Yes.
+    await sendBackendOffer(event);
+    return true;
+  }
   if (explicitAcceptance) {
     await startIntake(event);
     return true;
   }
-  if ((asksHandoffStatus(text) || needsFormHelp(text)) && (!state || state.status === 'cancelled')) {
+  // Form/link visibility is intake help only when an intake is actually pending.
+  // Without that context, let ordinary document and website requests reach RAG.
+  if (asksHandoffStatus(text) && (!state || state.status === 'cancelled')) {
     await sendBackendOffer(event);
     return true;
   }
@@ -398,17 +426,40 @@ async function sendBackendOffer(event) {
  */
 export async function prepareHandoffReply(event, result) {
   const state = event._handoff;
+  const supportNames = supportNamesFor(event);
+  const clarification = result.status === 'clarify'
+    ? agentOfferClarification(result.reply, result.pendingQuestion) : null;
+  if (clarification) {
+    result.reply = clarification.reply;
+    result.pendingQuestion = clarification.pendingQuestion;
+    result.status = clarification.pendingQuestion ? 'clarify' : clarification.reply ? 'answered' : 'conversation';
+    result.informationNeeded = clarification.pendingQuestion ? 'customer' : 'none';
+    result.offerAgent = !clarification.pendingQuestion;
+  }
   const hasClaim = hasUnsupportedHandoffClaim(result.reply);
+  const contactRecommended = recommendsSupportContact(result.reply) || recommendsOwnSupportContact(result.reply, supportNames);
   // Resolve the customer's missing detail before appending a competing handoff question.
-  const offer = hasClaim || (result.status !== 'clarify' && requestsAgentOffer(result));
+  let offer = hasClaim || (result.status !== 'clarify' && requestsAgentOffer(result, supportNames));
+  // Our request form belongs to the backend workflow. Never send the customer
+  // to a homepage/form section guessed or suggested by generated prose.
+  result.reply = withoutOwnSupportFormDirections(result.reply, supportNames);
+  if (!result.reply.trim() && contactRecommended) {
+    result.status = 'conversation';
+    result.informationNeeded = 'none';
+    result.pendingQuestion = null;
+    offer = true;
+  }
   if (state && ['form_pending', 'form_sending', 'failed'].includes(state.status)) {
     if (offer) {
-      result.reply =
+      const workflowReply =
         state.status === 'failed' && state.data.formData
           ? customerMessages.handoffFailed
           : state.status === 'form_pending'
             ? customerMessages.formReminder
             : customerMessages.formDeliveryUnknown;
+      const guidance = !hasClaim && (contactRecommended || result.backendWorkflow === 'missing_accessory_review')
+        ? withoutTrailingAgentOffer(result.reply) : '';
+      result.reply = guidance ? `${guidance}\n\n${workflowReply}` : workflowReply;
       result.pendingQuestion = null;
     }
     event._productQuestionPending = Boolean(result.pendingQuestion) || /[?？]\s*$/.test(result.reply);
@@ -417,8 +468,10 @@ export async function prepareHandoffReply(event, result) {
   if (offer) {
     await prepareOffer(event);
     const offerMessage = handoffOffer(event);
-    // Old providers may put an offer in prose. Replace that wording so the final question is authoritative.
-    result.reply = hasClaim || requestsAgentOffer({ reply: result.reply }) ? offerMessage.text : `${result.reply}\n\n${offerMessage.text}`;
+    // Keep grounded guidance and phone/portal details. Only the consent question
+    // belongs to the backend; unsupported operational claims are discarded.
+    const guidance = hasClaim ? '' : withoutTrailingAgentOffer(result.reply);
+    result.reply = guidance ? `${guidance}\n\n${offerMessage.text}` : offerMessage.text;
     result.pendingQuestion = offerMessage.text;
     return { text: result.reply, quickReplies: offerMessage.quickReplies };
   }

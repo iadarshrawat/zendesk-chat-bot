@@ -40,6 +40,7 @@ const ROOT_PRODUCT_FIELDS = [
   'manualPaths',
   'manualFiles',
   'safetyDataSheetPaths',
+  'catalogProfilePaths',
   'upc',
   'documents'
 ];
@@ -153,7 +154,8 @@ function normalizeProductMetadata(product = {}, fallbackName = '') {
   const modelIds = displayStringArray([
     ...(Array.isArray(product.modelIds) ? product.modelIds : []),
     product.model,
-    product.specifications?.model
+    product.specifications?.model,
+    product.specifications?.modelSeries
   ]);
   const manufacturerBrand = String(product.manufacturerBrand || product.brand || '').trim();
   const manualPaths = documentPathsFromProduct(product);
@@ -180,6 +182,7 @@ function normalizeProductMetadata(product = {}, fallbackName = '') {
     features: displayStringArray(product.features),
     manualPaths,
     safetyDataSheetPaths: safetyDataSheetPathsFromProduct(product),
+    catalogProfilePaths: displayStringArray(product.catalogProfilePaths).map(normalizeSourcePath),
     price: product.price == null ? null : Number(product.price)
   };
 }
@@ -274,21 +277,24 @@ export function matchProductCatalogEntryDetailed(filePath, products = [], option
   const normalizedRelativePath = normalizedPathForMatch(relativePath);
   const normalizedBaseName = normalizedPathForMatch(path.basename(relativePath));
   const safetyDataSheet = options.documentType === 'safety_data_sheet';
+  const catalogProfile = options.documentType === 'product_catalog';
+  const explicitPathRequired = safetyDataSheet || catalogProfile;
+  const pathField = safetyDataSheet ? 'safetyDataSheetPaths' : catalogProfile ? 'catalogProfilePaths' : 'manualPaths';
 
   const configuredMatches = products.filter(product =>
-    (safetyDataSheet ? product.safetyDataSheetPaths || [] : product.manualPaths || []).some(candidate => {
+    (product[pathField] || []).some(candidate => {
       const normalizedCandidate = normalizedPathForMatch(candidate);
 
-      return normalizedCandidate === normalizedRelativePath || (!safetyDataSheet && normalizedPathForMatch(path.basename(candidate)) === normalizedBaseName);
+      return normalizedCandidate === normalizedRelativePath || (!explicitPathRequired && normalizedPathForMatch(path.basename(candidate)) === normalizedBaseName);
     })
   );
   if (configuredMatches.length) {
-    return catalogMatch(configuredMatches, safetyDataSheet ? 'safety_data_sheet_path' : 'manual_path');
+    return catalogMatch(configuredMatches, safetyDataSheet ? 'safety_data_sheet_path' : catalogProfile ? 'catalog_profile_path' : 'manual_path');
   }
 
-  // SDS ownership must be explicit. A similar name or model number is not
-  // sufficient evidence that a chemical/component sheet covers a product.
-  if (safetyDataSheet) {
+  // SDS and prepared catalog-profile ownership must be explicit. A similar
+  // filename or model cannot attach these records to a different product.
+  if (explicitPathRequired) {
     return catalogMatch([], null);
   }
 
@@ -325,6 +331,9 @@ function inferDocumentType(relativePath, definition) {
   const normalizedPath = normalizeSourcePath(relativePath).toLowerCase();
   if (/(^|\/)safety-data-sheets(\/|$)/.test(normalizedPath)) {
     return 'safety_data_sheet';
+  }
+  if (/(^|\/)catalog-profiles(\/|$)/.test(normalizedPath)) {
+    return 'product_catalog';
   }
   if (/(^|\/)manuals?(\/|$)/.test(normalizedPath)) {
     return 'product_manual';
@@ -504,6 +513,8 @@ export async function parseKnowledgeDocument(filePath, options = {}) {
     pages,
     totalPages,
     sections: definition?.sections || null,
+    sourceMetadata: definition?.source || null,
+    sourceReview: definition?.review || null,
     product,
     products
   };

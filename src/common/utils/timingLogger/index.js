@@ -17,6 +17,7 @@ const TEXT_FIELDS = new Set([
   'outcome',
   'intent',
   'supportGoal',
+  'documentRequest',
   'turnType',
   'plannerSource',
   'productResolution',
@@ -84,6 +85,7 @@ const NUMBER_FIELDS = new Set([
   'normalizedLabelCount',
   'answerCalls',
   'citationRepairCalls',
+  'webSearchCalls',
   'contextBeforeChars',
   'contextSavedChars',
   'contextFieldsSavedChars',
@@ -108,15 +110,16 @@ const BOOLEAN_FIELDS = new Set([
   'found',
   'acquired',
   'quickRepliesEnabled',
-  'targetExceeded'
+  'targetExceeded',
+  'webSearchUsed'
 ]);
 const LABEL_LIST_FIELDS = new Set(['allowedLabels', 'rejectedLabels']);
 const SAFE_LABEL = /^(?:(?:PRODUCT|SOURCE) [1-9]\d{0,8}|CATALOG SUMMARY|UNRECOGNIZED [a-f0-9]{12})$/;
 const SAFE_ERROR_CODE = /^[A-Z0-9_]{1,64}$/;
 const SAFE_ERROR_NAME = /^[A-Za-z]{1,64}$/;
 const SAFE_TIMEOUT_STAGE = new RegExp(
-  '^(response\\.hard_deadline|operation|mssql\\.(operation|state_load|state_save|monitor_save|monitor_report)' +
-    '|claude\\.(planner|classifier|answer|citation_repair)|embedding\\.query)$'
+  '^(response\\.hard_deadline|operation|mssql\\.(operation|state_load|state_save|handoff_load|monitor_save|monitor_report)' +
+    '|claude\\.(planner|classifier|answer|citation_repair|web_search)|embedding\\.query|sunshine\\.(history|typing_start|typing_stop|message_send))$'
 );
 const SAFE_CANCELLATION_REASONS = new Set(['generation_completed', 'generation_failed', 'disposed', 'external_abort']);
 

@@ -7,6 +7,18 @@ import { logStage, measureStage, measureSyncStage, safeErrorMetadata } from '../
 import { checkResponseBudget, isResponseTimeout } from '../../../common/utils/responseBudget/index.js';
 import { resolveSupportBrand } from '../../../config/brands/index.js';
 
+const SINGLE_PRODUCT_SUPPORT_GOALS = new Set(['setup', 'operation', 'troubleshooting', 'maintenance', 'warranty', 'return']);
+
+function needsMultipleProductEvidence(plan, question) {
+  return plan.intent === 'catalog' || ['catalog', 'selection'].includes(plan.supportGoal) || plan.mustReturnAll === true ||
+    /\b(?:compare|comparison|versus|vs\.?|differences? between)\b/i.test(`${question || ''} ${plan.semanticQuery || ''}`);
+}
+
+function hasSingleProductSupportScope(state) {
+  return state.productIdentity?.status === 'resolved' && state.productIdentity.products.length === 1 &&
+    SINGLE_PRODUCT_SUPPORT_GOALS.has(state.plan.supportGoal) && !needsMultipleProductEvidence(state.plan, state.question);
+}
+
 /**
  * Select evidence chunks under the existing total, per-section, and per-product diversity limits.
  * @param {Array<Object>} candidates - Retrieved evidence candidates.
@@ -135,7 +147,13 @@ function finish(state, config) {
   return measureSyncStage(
     'rag.context_build',
     () => {
-      const { products, chunks, plan } = state;
+      const { chunks, plan } = state;
+      // A broad catalog recovery can return neighboring models even after an
+      // exact product was identified. Keep operational/support evidence tied to
+      // that identity; discovery and comparisons retain their candidate lists.
+      const singleProductSupport = hasSingleProductSupportScope(state);
+      const products = singleProductSupport ? state.productIdentity.products : state.products;
+      const productsTruncated = singleProductSupport ? false : state.productsTruncated;
       const sources = products.map(productSource);
       const sections = [];
       let productEvidenceText = '';
@@ -158,7 +176,7 @@ function finish(state, config) {
           plan
         });
         productEvidenceText = catalog.text;
-        productEnvelope = `STRUCTURED DATABASE CANDIDATES (${products.length} shown; more matching records: ${state.productsTruncated ? 'yes' : 'no'}). Applied database filters: ${JSON.stringify(state.structuredAppliedFilters || {})}. Requested requirements: ${JSON.stringify(plan.filters)}. Candidate retrieval may be broadened; verify EVERY requested requirement from evidence. A catalog record does not prove live inventory, direct sales, or unstated capabilities.`;
+        productEnvelope = `STRUCTURED DATABASE CANDIDATES (${products.length} shown; more matching records: ${productsTruncated ? 'yes' : 'no'}). Applied database filters: ${JSON.stringify(state.structuredAppliedFilters || {})}. Requested requirements: ${JSON.stringify(plan.filters)}. Candidate retrieval may be broadened; verify EVERY requested requirement from evidence. A catalog record does not prove live inventory, direct sales, or unstated capabilities.`;
         sections.push(`${productEnvelope}\n${catalog.text}`);
         logStage('rag.context_compaction', {
           brandKey: state.brandKey,
@@ -171,7 +189,7 @@ function finish(state, config) {
         });
       }
 
-      if (state.productsTruncated) {
+      if (productsTruncated) {
         sections.push(
           'CATALOG LIMIT: The provided products are a partial list. Never call this a complete enumeration; offer to narrow by category or requirement.'
         );
@@ -192,6 +210,8 @@ function finish(state, config) {
         .join('\n\n---\n\n');
       const result = {
         ...state,
+        products,
+        productsTruncated,
         sources,
         distanceCutoffEnabled: config.strictDistanceCutoff === true,
         context,
@@ -510,7 +530,7 @@ export function createRetrievalPipeline({
       hasMore: catalogResult.hasMore,
       broadened: structuredBroadened
     });
-    if (plan.intent === 'knowledge') {
+    if (plan.intent === 'knowledge' && !needsMultipleProductEvidence(plan, question)) {
       const hasMatchedProducts = productIdentity.status === 'resolved' || productIdentity.status === 'ambiguous';
       catalogResult = {
         products: hasMatchedProducts ? productIdentity.products : [],

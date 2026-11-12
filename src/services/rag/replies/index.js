@@ -11,6 +11,7 @@ import { allowedEvidenceLabels } from '../../../common/rag/evidenceLabels/index.
 import { responseGuidance } from '../../../common/rag/evidenceContext/index.js';
 import { getResponseBudget, runBudgetedIO } from '../../../common/utils/responseBudget/index.js';
 import { claudeOutputOptions } from '../../../api/anthropic/outputOptions/index.js';
+import { createWebSearch } from '../webSearch/index.js';
 
 const anthropic = createAnthropicClient();
 
@@ -165,6 +166,7 @@ function buildAnswerContext(brand, history, question, rag, conversationState, ha
     retrieval: {
       intent: rag.plan.intent,
       supportGoal: rag.plan.supportGoal,
+      documentRequest: rag.plan.documentRequest,
       requiresProductIdentity: rag.plan.requiresProductIdentity,
       turnType: rag.plan.turnType,
       resolvedQuestion: rag.plan.semanticQuery,
@@ -314,8 +316,10 @@ async function generateAnswer({
 const generateGroundedReply = createReplyPipeline({
   retrieveKnowledge,
   recoverKnowledge,
-  includeSources: RAG_CONFIG.retrieval.includeSources,
   repairCitations: RAG_CONFIG.retrieval.citationRepairEnabled === false ? undefined : auditReplyCitations,
+  searchWeb: RAG_CONFIG.webSearch.enabled
+    ? createWebSearch({ client: anthropic, model: CLAUDE_CONFIG.model, config: RAG_CONFIG.webSearch })
+    : undefined,
   generateAnswer
 });
 

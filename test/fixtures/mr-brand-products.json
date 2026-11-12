@@ -1,0 +1,143 @@
+{
+  "products": [
+    {
+      "productId": "123774",
+      "alternateProductIds": [
+        "125272"
+      ],
+      "brand": "Comfort Zone",
+      "distributor": "Mr. Brands LLC",
+      "productName": "Comfort Zone 6-inch Clip Fan",
+      "category": "fan",
+      "productUse": "office",
+      "useCases": [
+        "indoor",
+        "residential",
+        "office",
+        "clip-on cooling"
+      ],
+      "materials": [],
+      "colors": [],
+      "price": null,
+      "availability": null,
+      "warrantyMonths": 12,
+      "description": "A 6-inch clip fan with two speeds, a strong clip and adjustable tilt and swivel.",
+      "specifications": {
+        "modelSeries": "CZ6C",
+        "sizeInches": 6,
+        "voltageVoltsAC": 120,
+        "frequencyHz": 60,
+        "powerWatts": null,
+        "speedCount": 2
+      },
+      "attributes": {
+        "fanTypes": [
+          "clip-on"
+        ],
+        "componentMaterials": {
+          "safetyGrille": "steel"
+        },
+        "overallConstructionMaterialSpecified": false,
+        "intendedUseStatement": "Indoor residential and office use only; not for industrial or other commercial applications.",
+        "sourceFiles": [
+          "123774&125272.pdf"
+        ]
+      },
+      "features": [
+        "two speed settings",
+        "high-performance 6-inch blade",
+        "large strong clip",
+        "adjustable tilt and swivel",
+        "steel safety grille"
+      ],
+      "ragSummary": "Comfort Zone items 123774 and 125272 identify a 6-inch Clip Fan in the CZ6C series. It is intended for indoor residential and office use only. It operates at 120V AC and 60Hz and has two speeds, a high-performance 6-inch blade, a large strong clip, adjustable tilt and swivel, and a steel safety grille. Steel is stated only for the grille; the manual does not state the overall construction material. The warranty period is one year.",
+      "manualPaths": [
+        "manuals/019_123774_123774_125272_RAG.json"
+      ],
+      "safetyDataSheetPaths": [],
+      "catalogProfilePaths": [
+        "catalog-profiles/123774.json"
+      ],
+      "originalManualPaths": [
+        "manuals/019_123774_123774_125272_RAG.pdf"
+      ],
+      "knowledgeSourceStatus": "manual_only",
+      "documentationUrl": "https://support.mrbrands.com/hc/en-us/articles/49940656579732-Comfort-Zone-6-Clip-Fan-Item-No-CZ6C",
+      "supportArticleUrls": [
+        "https://support.mrbrands.com/hc/en-us/articles/49940656579732-Comfort-Zone-6-Clip-Fan-Item-No-CZ6C",
+        "https://support.mrbrands.com/hc/en-us/articles/46234198593812-Comfort-Zone-6in-Clip-Fan-Item-No-CZ6C-CZ6CBK"
+      ],
+      "manualUrls": [
+        "https://support.mrbrands.com/hc/article_attachments/49940639335188",
+        "https://support.mrbrands.com/hc/article_attachments/46234224630036"
+      ],
+      "safetyDataSheetUrls": [],
+      "documentUrls": [
+        "https://support.mrbrands.com/hc/article_attachments/49940639335188",
+        "https://support.mrbrands.com/hc/article_attachments/46234224630036"
+      ],
+      "documentLinks": [
+        {
+          "type": "support_article",
+          "url": "https://support.mrbrands.com/hc/en-us/articles/49940656579732-Comfort-Zone-6-Clip-Fan-Item-No-CZ6C",
+          "title": "Comfort Zone - 6\"Clip Fan (Item No - CZ6C)",
+          "articleId": "49940656579732",
+          "matchedIdentifiers": [
+            {
+              "identifier": "CZ6C",
+              "method": "catalog_model"
+            }
+          ],
+          "verifiedBy": "published_public_zendesk_article_inventory"
+        },
+        {
+          "type": "instruction_manual",
+          "url": "https://support.mrbrands.com/hc/article_attachments/49940639335188",
+          "title": "123774&125272.pdf",
+          "articleId": "49940656579732",
+          "articleUrl": "https://support.mrbrands.com/hc/en-us/articles/49940656579732-Comfort-Zone-6-Clip-Fan-Item-No-CZ6C",
+          "attachmentId": "49940639335188",
+          "matchedIdentifiers": [
+            {
+              "identifier": "CZ6C",
+              "method": "catalog_model"
+            }
+          ],
+          "verifiedBy": "download_sha256_matches_supplied_manual_source",
+          "checkedAt": "2026-11-02T09:10:19.701562+00:00",
+          "downloadSha256": "552e2da8fb6feb3922e877e60e3e7c50e0750940e1308433cc07206576b9e3e0"
+        },
+        {
+          "type": "support_article",
+          "url": "https://support.mrbrands.com/hc/en-us/articles/46234198593812-Comfort-Zone-6in-Clip-Fan-Item-No-CZ6C-CZ6CBK",
+          "title": "Comfort Zone - 6in Clip Fan (Item No - CZ6C, CZ6CBK)",
+          "articleId": "46234198593812",
+          "matchedIdentifiers": [
+            {
+              "identifier": "CZ6C",
+              "method": "catalog_model"
+            }
+          ],
+          "verifiedBy": "published_public_zendesk_article_inventory"
+        },
+        {
+          "type": "instruction_manual",
+          "url": "https://support.mrbrands.com/hc/article_attachments/46234224630036",
+          "title": "CZ6C.Instruction Manual.01.pdf",
+          "articleId": "46234198593812",
+          "articleUrl": "https://support.mrbrands.com/hc/en-us/articles/46234198593812-Comfort-Zone-6in-Clip-Fan-Item-No-CZ6C-CZ6CBK",
+          "attachmentId": "46234224630036",
+          "matchedIdentifiers": [
+            {
+              "identifier": "CZ6C",
+              "method": "catalog_model"
+            }
+          ],
+          "verifiedBy": "public_attachment_filename_identifies_manual",
+          "checkedAt": "2026-11-02T09:11:04.025578+00:00"
+        }
+      ],
+      "documentationLinkStatus": "available"
+    }
+  ]
+}

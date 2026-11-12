@@ -47,6 +47,8 @@ export function buildStructuredProductQuery(
       OR ${exactReference ? 'LOWER(c.productId) = @productName' : 'CONTAINS(LOWER(c.productId), @productName)'}
       OR ARRAY_CONTAINS(c.normalizedAlternateProductIds, @productName)
       OR ARRAY_CONTAINS(c.normalizedModelIds, @productName)
+      OR LOWER(c.specifications.model) = @productName
+      OR LOWER(c.specifications.modelSeries) = @productName
     )`);
     addParameter(parameters, '@productName', normalizeFilterValue(filters.productName));
   }
@@ -93,7 +95,7 @@ export function buildStructuredProductQuery(
   }
 
   return {
-    query: `SELECT TOP ${limit} c.id, c.productId, c.alternateProductIds, c.modelIds, c.productName, c.manufacturerBrand, c.distributor, c.category, c.productUse, c.useCases, c.materials, c.colors, c.price, c.physicalForm, c.flammability, c.ingredients, c.features, c.description, c.ragSummary, c.specifications, c.attributes, c.warrantyMonths, c.availability, c.manualPaths, c.safetyDataSheetPaths, c.upc, c.documentId, c.sourceName, c.sourcePath FROM c WHERE ${conditions.join(' AND ')} ORDER BY c.id`,
+    query: `SELECT TOP ${limit} c.id, c.productId, c.alternateProductIds, c.modelIds, c.productName, c.manufacturerBrand, c.distributor, c.category, c.productUse, c.useCases, c.materials, c.colors, c.price, c.physicalForm, c.flammability, c.ingredients, c.features, c.description, c.ragSummary, c.specifications, c.attributes, c.warrantyMonths, c.availability, c.manualPaths, c.safetyDataSheetPaths, c.documentationUrl, c.supportArticleUrls, c.manualUrls, c.safetyDataSheetUrls, c.documentUrls, c.documentLinks, c.documentationLinkStatus, c.upc, c.documentId, c.sourceName, c.sourcePath FROM c WHERE ${conditions.join(' AND ')} ORDER BY c.id`,
     parameters
   };
 }
