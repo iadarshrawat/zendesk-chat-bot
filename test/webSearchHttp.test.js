@@ -12,15 +12,22 @@ test('production reply pipeline through Claude SDK against HTTP simulation', { s
   process.env.RAG_WEB_SEARCH_ALLOWED_DOMAINS = '';
   globalThis.webHttpFixture = { recoveries: 0 };
   const retrievalUrl = new URL('../src/services/rag/retrieval/index.js', import.meta.url).href;
+  const queryPlanUrl = new URL('../src/common/rag/queryPlan/index.js', import.meta.url).href;
   const hooks = registerHooks({ load(url, context, nextLoad) {
     if (url !== retrievalUrl) return nextLoad(url, context);
     return { format: 'module', shortCircuit: true, source: `
-      export async function retrieveKnowledge({ question }) {
-        const local = question.includes('scenario:local-success') || question.includes('scenario:answer-stray-customer');
+      import { normalizeQueryPlan } from ${JSON.stringify(queryPlanUrl)};
+      export async function retrieveKnowledge({ question, conversationState }) {
+        const exposure = question.includes('scenario:exposure-content');
+        const local = exposure || question.includes('scenario:local-success') || question.includes('scenario:answer-stray-customer');
         return {
-          plan: { intent: 'knowledge', turnType: 'question', semanticQuery: question, filters: {}, requestedConstraints: [] },
+          plan: exposure ? normalizeQueryPlan({ intent: 'knowledge', turnType: 'follow_up',
+            semanticQuery: 'Find a public SDS URL for CZ499R', documentRequest: 'safety_data_sheet',
+            filters: { productName: 'CZ499R' } }, question, { conversationState })
+            : { intent: 'knowledge', turnType: 'question', semanticQuery: question, filters: {}, requestedConstraints: [] },
           sources: local ? [{ label: 'SOURCE 1', type: 'document', sourceName: 'Local document' }] : [],
-          context: local ? 'Local product evidence' : '', dynamicEvidenceText: '',
+          context: exposure ? 'Synthetic warning: chemical names are listed, but product-specific exposure conditions are not described.'
+            : local ? 'Local product evidence' : '', dynamicEvidenceText: '',
           products: [], chunks: [], errors: [], hasResults: local, recoveryAttempted: false
         };
       }
@@ -64,6 +71,24 @@ test('production reply pipeline through Claude SDK against HTTP simulation', { s
     assert.equal(searches.length, 1);
     assert.equal(result.reply, 'Here is the [instruction manual](https://manufacturer.example.com/manuals/example-model-100.pdf).');
     assert.ok(!result.reply.includes('Sources:'));
+  });
+  await t.test('an exposure follow-up researches the actual question instead of an invented document request', async () => {
+    const before = globalThis.webHttpFixture.recoveries;
+    const { result, requests, searches } = await run('exposure-content', 'How and when am I exposed to the chemicals?', {
+      conversationState: { productReference: 'CZ499R', requestedDocument: 'none', activeRequest: 'Please detail the P65 warnings.' }
+    });
+    assert.equal(globalThis.webHttpFixture.recoveries, before + 1);
+    assert.equal(result.status, 'answered');
+    assert.equal(result.plan.documentRequest, 'none');
+    assert.equal(result.diagnostics.plannerDocumentRequest, 'safety_data_sheet');
+    assert.equal(searches.length, 1);
+    const research = JSON.parse(searches[0].body.messages[0].content);
+    assert.equal(research.requestedDocument, 'none');
+    assert.ok(research.resolvedQuestion.includes('How and when am I exposed to the chemicals?'));
+    assert.ok(!research.resolvedQuestion.includes('Find a public SDS URL'));
+    assert.equal(requests.length, 3);
+    assert.equal(result.reply, 'The supplied warning does not establish product-specific exposure conditions.');
+    assert.ok(!result.reply.includes('requested document'));
   });
   await t.test('a manual clarification loop becomes a real lookup for the product already supplied', async () => {
     const productReference = 'TROPIC BREEZE DRY AIR & FABRIC DEODORIZER';

@@ -1,7 +1,8 @@
+import { findProductIdentifier, isIdentityOnly } from '../../messaging/productReference/index.js';
 import { normalizeFilterValue, normalizeMaterialValue } from '../normalization/index.js';
 import { contextualFallbackQuery, normalizeConversationState, correctConversationProduct, isProductIdentityQuestion } from '../../messaging/context/index.js';
 import { isProductSelectionRequest } from '../../messaging/intent/index.js';
-import { resolveDocumentRequest } from '../documentRequest/index.js';
+import { normalizeDocumentRequest, resolveDocumentRequest } from '../documentRequest/index.js';
 
 const VALID_INTENTS = new Set(['catalog', 'product_search', 'knowledge']);
 const VALID_SUPPORT_GOALS = new Set([
@@ -135,21 +136,6 @@ function findManufacturer(question, catalogManufacturers) {
       .sort((left, right) => right.length - left.length)
       .find(value => question.includes(normalizeFilterValue(value))) || null
   );
-}
-
-function findProductIdentifier(question) {
-  const labeledIdentifier = String(question).match(
-    /\b(?:model|item|sku)(?:\s+(?:number|no\.?|id))?\s*[:#]?\s*([a-z0-9][a-z0-9_-]{2,})\b/i
-  )?.[1];
-  const standaloneIdentifier = String(question).match(/\b(?:[a-z][a-z0-9]*[-_]?\d[a-z0-9_-]*|\d{5,})\b/i)?.[0];
-
-  return labeledIdentifier && /\d/.test(labeledIdentifier) ? labeledIdentifier : standaloneIdentifier || null;
-}
-
-function isIdentityOnly(question, reference) {
-  if (!reference) return false;
-  const remainder = String(question).replace(reference, '').replace(/[.,!?:#]/g, ' ').trim();
-  return /^(?:(?:it(?:'s| is)|its|the|my|heater|fan|product|item|sku|model|number|no|is)\s*)*$/i.test(remainder);
 }
 
 function productReferenceUpdate(question, state) {
@@ -339,22 +325,29 @@ export function normalizeQueryPlan(rawPlan, question, context = {}) {
   }
 
   const intent = normalizedIntent(rawPlan.intent, filters);
-  const semanticQuery = referenceUpdate
-    ? contextualFallbackQuery(question, context.history || '', {
-        ...correctConversationProduct(state, referenceUpdate.reference), pendingQuestion: ''
+  const topicChanged = !referenceUpdate && rawPlan.topicChanged === true;
+  let documentRequest = resolveDocumentRequest(question, { ...rawPlan, topicChanged }, context);
+  const currentReplacementNeed = PHYSICAL_PART.test(question) && PART_REPLACEMENT.test(question);
+  const identityContinuation = referenceUpdate && isIdentityOnly(
+    String(question).replace(/\b(?:sorry|correction|actually|instead|i meant)\b/gi, ''), referenceUpdate.reference
+  );
+  if (identityContinuation && documentRequest === 'none' && state.requestedDocument !== 'none' && !currentReplacementNeed) {
+    documentRequest = state.requestedDocument;
+  }
+  const rejectedDocumentPlan = normalizeDocumentRequest(rawPlan.documentRequest) !== 'none' && documentRequest === 'none';
+  // A rejected document classification may also have rewritten the retrieval
+  // query as "find an SDS/manual URL". Rebuild it from the actual question and
+  // known case instead of carrying that unsupported task into recovery/search.
+  const semanticQuery = referenceUpdate || rejectedDocumentPlan
+    ? contextualFallbackQuery(question, topicChanged ? '' : context.history || '', {
+        ...(referenceUpdate ? correctConversationProduct(state, referenceUpdate.reference) : topicChanged ? {} : state),
+        requestedDocument: documentRequest, pendingQuestion: ''
       }).slice(0, 1000)
     : typeof rawPlan.semanticQuery === 'string' && rawPlan.semanticQuery.trim()
       ? rawPlan.semanticQuery.trim().slice(0, 1000)
       : String(question).slice(0, 1000);
-
-  const topicChanged = !referenceUpdate && rawPlan.topicChanged === true;
-  let documentRequest = resolveDocumentRequest(question, { ...rawPlan, topicChanged }, context);
-  const currentReplacementNeed = PHYSICAL_PART.test(question) && PART_REPLACEMENT.test(question);
-  if (referenceUpdate && documentRequest === 'none' && state.requestedDocument !== 'none' && !currentReplacementNeed) {
-    documentRequest = state.requestedDocument;
-  }
   const replacementCase = documentRequest === 'none' && isReplacementCase(question, { ...context, plan: { ...rawPlan, topicChanged } });
-  const alternativeQueries = referenceUpdate
+  const alternativeQueries = rejectedDocumentPlan ? [] : referenceUpdate
     ? replacementCase ? [`Applicable product/part warranty coverage, exclusions and authorized replacement/service requirements. ${semanticQuery}`] : []
     : Array.isArray(rawPlan.alternativeQueries) ? rawPlan.alternativeQueries : [];
   return {
@@ -362,6 +355,7 @@ export function normalizeQueryPlan(rawPlan, question, context = {}) {
     supportGoal: referenceUpdate && documentRequest !== 'none' ? 'specification' : referenceUpdate && replacementCase ? 'warranty' : VALID_SUPPORT_GOALS.has(rawPlan.supportGoal) ? rawPlan.supportGoal : defaultSupportGoal(intent),
     requiresProductIdentity: !referenceUpdate && rawPlan.requiresProductIdentity === true,
     documentRequest,
+    plannerDocumentRequest: normalizeDocumentRequest(rawPlan.plannerDocumentRequest ?? rawPlan.documentRequest),
     turnType: referenceUpdate ? referenceUpdate.corrected ? 'correction' : 'follow_up' : VALID_TURN_TYPES.has(rawPlan.turnType) ? rawPlan.turnType : 'new_question',
     topicChanged,
     caseFacts: (Array.isArray(rawPlan.caseFacts) ? rawPlan.caseFacts : []).slice(0, 12),
@@ -493,6 +487,7 @@ export function buildPlannerMessages(
       'Missing or lost physical parts/accessories (including a remote) are replacement/service requests, not requests for battery specifications. Retrieve applicable warranty/authorized-service evidence while preserving the reported absence. A bare "yes" after an agent offer is not confirmation of a model number or warranty status; the backend owns consent and intake.',
       'Requests for a URL, link, manual or SDS are substantive retrieval requests, including brief follow-ups such as "give me that URL". Resolve the product and requested document from recent history/customerCase.productReference; retain that product in filters.productName and the requested link/document type in semanticQuery and requestedConstraints. Do not mark these as conversation. Ask for product identity only when the referenced item/model is genuinely unclear; do not replace an explicit new product with a previous one.',
       'documentRequest: none|manual|safety_data_sheet|specification_sheet|product_page|document. Keep a product specification sheet distinct from a safety data sheet. "That sheet" refers to the sheet most recently offered, and "ok then search" continues the unresolved document request. Preserve the known product in filters.productName. Missing catalog records or missing document URLs do not require customer clarification; only genuine product/model/revision ambiguity does.',
+      'documentRequest describes a request to deliver a document or public link, not a request for information contained in documentation. Use none for explanations of warnings, P65, exposure routes/conditions, instructions, specifications, or what a manual/SDS says. For example, "How and when am I exposed to the chemicals?" and "Explain the SDS exposure controls" need topic evidence, not a PDF URL. Preserve the known product and latest substantive question in semanticQuery. A later content question clears previous document delivery intent while keeping product context. Mixed requests that explicitly also ask to send/download a document retain that document type.',
       'Questions about support phone numbers or portals are information-retrieval requests, not consent to an agent transfer. Preserve the requested organization and contact route in semanticQuery; never infer contact details or an affiliation.',
       'Contacting Mr Brand/our support business and locating its request form use the chat agent workflow, not a public website-form search. A form-location/help follow-up or a question about the source of the last answer does not clear the active product/replacement case. Keep external-organization forms and requested product documents distinct; never treat form-location questions as escalation consent.',
       'For a physical part-replacement request or troubleshooting that may lead to replacing a part, retrieve the applicable product/model warranty, part exclusions and authorized replacement/service requirements along with the requested procedure/symptom. Keep these prerequisites in semanticQuery or a relevant alternativeQueries entry; preserve the actual customer request and constraints. Purchase-date or proof-of-purchase answers continue the active case, not a new product search. Retain supplied purchase facts verbatim with stable caseFacts keys, never an inferred warranty status/eligibility. Do not try to retrieve a private warranty registration or purchase record from public sources.',

@@ -18,6 +18,8 @@ const TEXT_FIELDS = new Set([
   'intent',
   'supportGoal',
   'documentRequest',
+  'offerStage',
+  'agentOfferStage',
   'turnType',
   'plannerSource',
   'productResolution',

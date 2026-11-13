@@ -44,7 +44,25 @@ assumptions:
     verification: On 2026-11-10 all 56 local tests and 15 explicit HTTP checks passed. The manual-clarification scenario searched once with the customer-supplied product and returned its document link. Local tests covered manual/search/specification-sheet follow-ups and genuine missing identity. A 3.5-second Sunshine acknowledgement succeeded under the new ten-second cap. An accepted POST whose acknowledgement exceeded a shortened test timeout was recorded once and quarantined by the actual inbox; a confirmation failure after an acknowledged POST likewise prevented replay. No real customer message or live Anthropic request was sent. This establishes caller behavior against modeled responses, not live model compliance or provider latency guarantees.
     source: test/documentFollowups.test.js, test/webSearchHttp.test.js and test/deliveryHttp.test.js; Sunshine payload guidance at https://developer.zendesk.com/documentation/conversations/messaging-platform/programmable-conversations/structured-messages/
     updated_at: 2026-11-10
+  - id: document-delivery-versus-content
+    status: supported
+    claim: A known-product exposure question with an incorrect planner SDS classification follows ordinary knowledge recovery and substantive web research rather than a document-link fallback. Real manual follow-ups and single-message delivery remain intact.
+    reason: The production reply pipeline and native Claude SDK used this local HTTP mock. The exposure fixture runs the actual query-plan normalizer with a deliberately incorrect SDS URL task; assertions check the corrected research question and request type on the wire. Product facts and model outputs are synthetic.
+    verification: On 2026-11-13 all 16 explicit HTTP checks passed. The normal Node suite separately passed 146 checks, with its two HTTP suites skipped there and run explicitly against this simulation. Seventeen new local intent tests cover content versus delivery, negation, mixed requests, model clarification/correction, stale-state isolation and preservation of useful partial answers. No live provider calls, customer messages or deployment occurred; these tests do not establish live model compliance or product-specific exposure facts.
+    source: test/documentIntent.test.js and test/webSearchHttp.test.js
+    updated_at: 2026-11-13
+  - id: text-invitation-before-agent-buttons
+    status: supported
+    claim: New agent offers deliver plain text first. Customer agreement delivers a separate Yes/Cancel confirmation message, and replaying that agreement cannot open intake.
+    reason: The real escalation state machine, message serializer and Axios client used this local Sunshine mock. Tests replace SQL and external business dependencies, retain persisted stage/revision behavior, and inspect accepted HTTP message contents for live and follow-up policies.
+    verification: On 2026-11-13 the two-stage wire suite passed all three checks; the existing web-search/delivery suites passed 16 checks separately. The ordinary Node suite passed 157 tests with three HTTP suites skipped there and run explicitly. Forty-six focused handoff/missing-accessory tests cover plain suggestions, second confirmation, validated single transfer, declines, stale buttons, repeated events, delivery uncertainty and clear connection requests during classifier outages. No real customer messages, provider requests, SQL writes or deployment occurred.
+    source: test/handoffOfferHttp.test.js, test/handoffDocumentRouting.test.js and test/missingAccessoryFlow.test.js
+    updated_at: 2026-11-13
 fingerprints:
+  - id: document-intent-2026-11-13
+    date: 2026-11-13
+    cli: 1.84.0
+    anthropic_sdk: 0.98.0
   - id: web-search-2026-11-09
     date: 2026-11-09
     commit: 3fb6217f000daa89eda192be53649873c182d158 (dirty working tree, including pre-existing user changes)

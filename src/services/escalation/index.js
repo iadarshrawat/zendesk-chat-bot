@@ -8,6 +8,7 @@ import { isWithinBusinessHours } from '../businessHours/index.js';
 import { isAgentActive } from '../../common/messaging/ownership/index.js';
 import {
   acceptsAgentOffer,
+  acceptsAgentConnectionRequest,
   cancelsAgentRequest,
   confirmsAgentRequest,
   needsFormHelp,
@@ -59,12 +60,20 @@ function supportPolicyFor(event) {
  * @param {Object} event - Customer event with its saved handoff policy.
  * @returns {Object} Backend-owned offer text and quick-reply labels.
  */
-function handoffOffer(event) {
+function handoffOffer(event, offerStage = 'invitation') {
   const followUp = supportPolicyFor(event).mode === 'follow_up';
+  if (offerStage === 'invitation') return {
+    text: followUp ? customerMessages.followUpAgentSuggestion : customerMessages.agentSuggestion
+  };
   return {
     text: followUp ? customerMessages.followUpAgentOffer : customerMessages.agentOffer,
     quickReplies: followUp ? customerMessages.followUpConfirmationButtons : customerMessages.confirmationButtons
   };
+}
+
+/** Older pending offers already displayed buttons; unknown new stages fail closed. */
+function storedOfferStage(state) {
+  return state?.data.offerStage == null || state.data.offerStage === 'confirmation' ? 'confirmation' : 'invitation';
 }
 
 function eventId(event) {
@@ -100,7 +109,10 @@ async function transition(event, changes, rememberEvent = true) {
   const latestTime = Math.max((rememberEvent && messageTime(event)) || 0, Date.parse(previous?.data.latestEventAt || '') || 0);
   next.data = { ...next.data, seenEventIds, ...(latestTime ? { latestEventAt: new Date(latestTime).toISOString() } : {}) };
   event._handoff = await saveHandoff(previous, next);
-  logStage('handoff.transition', { outcome: next.status, conversationId: next.conversationId });
+  logStage('handoff.transition', {
+    outcome: next.status, conversationId: next.conversationId,
+    offerStage: ['invitation', 'confirmation'].includes(next.data.offerStage) ? next.data.offerStage : null
+  });
   return event._handoff;
 }
 
@@ -324,8 +336,10 @@ export async function handleHandoffEvent(event) {
     return true;
   }
   if (!text && !explicitAcceptance) return true;
-  if (state?.status === 'offer_pending' && (explicitAcceptance || acceptsAgentOffer(text))) {
-    await startIntake(event);
+  const acceptsCurrentOffer = explicitAcceptance || acceptsAgentOffer(text) || acceptsAgentConnectionRequest(text);
+  if (state?.status === 'offer_pending' && acceptsCurrentOffer) {
+    if (storedOfferStage(state) === 'invitation') await sendBackendOffer(event, 'confirmation');
+    else await startIntake(event);
     return true;
   }
   if (state?.status === 'failed' && state.data.formData) {
@@ -351,18 +365,18 @@ export async function handleHandoffEvent(event) {
       return true;
     }
   }
-  if (state?.status === 'offer_sending' && (acceptsAgentOffer(text) || asksHandoffStatus(text))) {
-    await sendBackendOffer(event);
+  if (state?.status === 'offer_sending' && (acceptsCurrentOffer || asksHandoffStatus(text))) {
+    await sendBackendOffer(event, storedOfferStage(state));
     return true;
   }
-  if (['offer_pending', 'offer_sending'].includes(state?.status) && ourFormHelp) {
-    // The offer has not been accepted yet: show consent again instead of
-    // inventing a website form or treating a request for its location as Yes.
-    await sendBackendOffer(event);
+  if (offerPending && (ourFormHelp || asksHandoffStatus(text))) {
+    // Help/status questions are not agreement. Repeat only the delivered stage.
+    await sendBackendOffer(event, storedOfferStage(state));
     return true;
   }
   if (explicitAcceptance) {
-    await startIntake(event);
+    // Old/orphan button payloads cannot bypass this conversation's invitation.
+    await sendBackendOffer(event);
     return true;
   }
   // Form/link visibility is intake help only when an intake is actually pending.
@@ -384,8 +398,11 @@ export async function handleHandoffEvent(event) {
   else if (['form_pending', 'form_sending'].includes(state?.status))
     await sendHandoffMessage(event, state.status === 'form_pending' ? customerMessages.formReminder : customerMessages.formDeliveryUnknown);
   else {
-    // Classification is not consent: confirm a free-text request before opening intake.
-    await sendBackendOffer(event);
+    // A clear human request accepts a delivered invitation, but still needs
+    // the separate button confirmation before opening intake.
+    const offerStage = state?.status === 'offer_pending'
+      ? 'confirmation' : state?.status === 'offer_sending' ? storedOfferStage(state) : 'invitation';
+    await sendBackendOffer(event, offerStage);
   }
   return true;
 }
@@ -395,14 +412,14 @@ export async function handleHandoffEvent(event) {
  * @param {Object} event - Customer event and current handoff state.
  * @returns {Promise<void>} Marks the outgoing reply as an offer awaiting confirmed delivery.
  */
-async function prepareOffer(event) {
+async function prepareOffer(event, offerStage = 'invitation') {
   const supportPolicy = supportPolicyFor(event);
   await transition(event, {
     attemptId: randomUUID(),
     status: 'offer_sending',
     offerMessageId: null,
     formMessageId: null,
-    data: { supportPolicy, lastEventId: eventId(event) }
+    data: { supportPolicy, offerStage, lastEventId: eventId(event) }
   });
   event._outgoingAgentOffer = true;
 }
@@ -412,9 +429,9 @@ async function prepareOffer(event) {
  * @param {Object} event - Current customer event.
  * @returns {Promise<void>} Sends a fresh explicit offer without starting intake on an ambiguous Yes.
  */
-async function sendBackendOffer(event) {
-  await prepareOffer(event);
-  const response = await sendSunshineMessage(event.payload.conversation.id, handoffOffer(event));
+async function sendBackendOffer(event, offerStage = 'invitation') {
+  await prepareOffer(event, offerStage);
+  const response = await sendSunshineMessage(event.payload.conversation.id, handoffOffer(event, offerStage));
   await confirmHandoffReply(event, response);
 }
 
@@ -422,7 +439,7 @@ async function sendBackendOffer(event) {
  * Replace generated handoff claims and render agent offers using backend-owned wording.
  * @param {Object} event - Customer event, including its authoritative loaded handoff state.
  * @param {Object} result - Grounded model answer to update before sending.
- * @returns {Promise<Object>} The safe outgoing message, with quick replies only for a stored offer.
+ * @returns {Promise<Object>} Useful guidance with a plain invitation; buttons follow customer agreement.
  */
 export async function prepareHandoffReply(event, result) {
   const state = event._handoff;
@@ -468,12 +485,12 @@ export async function prepareHandoffReply(event, result) {
   if (offer) {
     await prepareOffer(event);
     const offerMessage = handoffOffer(event);
-    // Keep grounded guidance and phone/portal details. Only the consent question
-    // belongs to the backend; unsupported operational claims are discarded.
+    // Keep grounded guidance/contact details and append a plain invitation.
+    // Customer agreement triggers a separate confirmation message with buttons.
     const guidance = hasClaim ? '' : withoutTrailingAgentOffer(result.reply);
     result.reply = guidance ? `${guidance}\n\n${offerMessage.text}` : offerMessage.text;
-    result.pendingQuestion = offerMessage.text;
-    return { text: result.reply, quickReplies: offerMessage.quickReplies };
+    result.pendingQuestion = null;
+    return { text: result.reply };
   }
   // A product answer supersedes an earlier agent offer; a later Yes must answer the newest question.
   if (state?.status === 'offer_pending' || state?.status === 'offer_sending') {

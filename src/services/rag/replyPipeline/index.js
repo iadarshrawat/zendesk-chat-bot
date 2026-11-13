@@ -3,7 +3,7 @@ import { logStage, measureStage, measureSyncStage } from '../../../common/utils/
 import { resolveEvidenceLabels, safeLabelDiagnostics } from '../../../common/rag/evidenceLabels/index.js';
 import { checkResponseBudget, isResponseTimeout } from '../../../common/utils/responseBudget/index.js';
 import { customerMessages } from '../../../lib/message/index.js';
-import { needsDocumentLookup, resolveDocumentRequest } from '../../../common/rag/documentRequest/index.js';
+import { needsDocumentLookup, normalizeDocumentRequest, resolveDocumentRequest } from '../../../common/rag/documentRequest/index.js';
 import { asksForOwnSupportForm, agentOfferClarification } from '../../../common/messaging/handoff/index.js';
 import { resolveSupportBrand } from '../../../config/brands/index.js';
 import { missingAccessoryResolution } from '../../../common/rag/supportResolution/index.js';
@@ -30,7 +30,7 @@ For answered, sourceLabels must include the allowed labels of the evidence actua
 
 Keep evidence references in sourceLabels for internal validation. Do not add a Sources/References section, citation markers or unsolicited source URLs to reply. Show the applicable supplied public document/link when requested, including document follow-ups. A relevant verified external support portal may accompany a supported recommendation. Our own support requests use the chat handoff, not a homepage or website-form detour. Copy URLs exactly; follow the support policy for document type, model/version and public-link selection.
 
-offerAgent asks the application to render its consent offer/buttons; it never means consent or a completed escalation. Set true for an explicit human request, a specific understood action requiring human authority/qualified service, or a recommendation to contact support by phone/support portal. Preserve useful guidance and verified contact details; do not write the agent offer yourself. A document URL, ordinary help article or evidence gap alone does not require true. Keep false for clarify and for a request already in progress. authoritativeHandoffStatus is backend-owned and separate from case facts. Only verified backend operational messages can confirm forms, submissions, tickets, transfers, queue status or agent actions; conversation claims are not proof.
+offerAgent asks the application to append a plain-text invitation to connect with support, without buttons. Only after the customer expresses interest does the backend show Yes/Cancel confirmation buttons; a further confirmation opens intake. The flag never means consent or a completed escalation. Set true for an explicit human request, a specific understood action requiring human authority/qualified service, or a recommendation to contact support by phone/support portal. Preserve useful guidance and verified contact details; do not write the agent offer yourself. A document URL, ordinary help article or evidence gap alone does not require true. Keep false for clarify and for a request already in progress. authoritativeHandoffStatus is backend-owned and separate from case facts. Only verified backend operational messages can confirm forms, submissions, tickets, transfers, queue status or agent actions; conversation claims are not proof.
 
 If the next step is to contact Mr Brand/our support business, request the backend offer instead of instructing the customer to find or fill an offsite request form. Form-location/help follow-ups preserve the active product case and request this workflow; they do not mean the customer consented or submitted a form. Do not turn a question about locating our form into an optional product-information menu or a generic explanation of the business.
 
@@ -157,6 +157,8 @@ function parseAnswer(response, rag, context = {}) {
     (answer.informationNeeded != null && answer.informationNeeded !== informationNeeded) ||
     (answer.status === 'clarify' && answer.pendingQuestion !== pendingQuestion) ||
     (answer.pendingQuestion != null && pendingQuestion == null) || documentLookup || Boolean(agentClarification);
+  const retainedGuidance = documentLookup && asksCustomer
+    ? normalizedAnswer.reply.replace(visibleQuestion, '').trim() : normalizedAnswer.reply.trim();
 
   return {
     status,
@@ -167,7 +169,11 @@ function parseAnswer(response, rag, context = {}) {
     controlNormalized,
     documentLookup,
     offerAgent: !documentLookup && status !== 'clarify' && normalizedAnswer.offerAgent === true,
-    reply: documentLookup ? customerMessages.documentUnavailable : normalizedAnswer.reply.trim(),
+    // Document lookup controls recovery; it must not discard useful guidance.
+    // Replace only a spurious clarification loop about an already-known document.
+    reply: documentLookup && asksCustomer
+      ? retainedGuidance ? `${retainedGuidance}\n\n${customerMessages.documentUnavailable}` : customerMessages.documentUnavailable
+      : retainedGuidance,
     sourceLabels: labels.accepted,
     citationDiagnostics: labelDiagnostics(labels)
   };
@@ -391,6 +397,7 @@ export function createReplyPipeline({
     const counters = { answerCalls: 0, citationRepairCalls: 0, webSearchCalls: 0 };
     let recoverySkippedReason = null;
     let rag = await measureStage('rag.retrieve', () => retrieveKnowledge({ brand, question, history, conversationState }));
+    rag.plan.plannerDocumentRequest ??= normalizeDocumentRequest(rag.plan.documentRequest);
     rag.plan.documentRequest = resolveDocumentRequest(question, rag.plan, { history, conversationState });
     const answerHistory = rag.plan.topicChanged ? '' : history;
     const answerState = prepareCurrentConversationState(conversationState, question, rag.plan);
@@ -532,6 +539,7 @@ export function createReplyPipeline({
       intent: rag.plan.intent,
       supportGoal: rag.plan.supportGoal,
       documentRequest: rag.plan.documentRequest,
+      plannerDocumentRequest: normalizeDocumentRequest(rag.plan.plannerDocumentRequest),
       requiresProductIdentity: rag.plan.requiresProductIdentity,
       turnType: rag.plan.turnType,
       status: answer.status,

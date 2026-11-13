@@ -3,6 +3,7 @@ import test from 'node:test';
 import { registerHooks } from 'node:module';
 import { createReplyPipeline } from '../src/services/rag/replyPipeline/index.js';
 import { buildHeuristicQueryPlan } from '../src/common/rag/queryPlan/index.js';
+import { customerMessages } from '../src/lib/message/index.js';
 
 // Run the production dispatcher, customer processor, case updates, reply pipeline,
 // intake validation and transfer state machine. Only external I/O is replaced.
@@ -114,7 +115,8 @@ test('missing remote, corrected model and Yes reach one validated intake/transfe
   const first = await turn('CZ2062');
   assert.match(first, /cz2062/i);
   assert.match(first, /verify any applicable warranty coverage/i);
-  assert.ok(fixture.sent.at(-1).quickReplies.length > 0);
+  assert.equal(fixture.sent.at(-1).quickReplies, undefined);
+  assert.equal(fixture.handoff.data.offerStage, 'invitation');
   assert.equal(fixture.handoff.status, 'offer_pending');
   const originalAttempt = fixture.handoff.attemptId;
 
@@ -129,6 +131,10 @@ test('missing remote, corrected model and Yes reach one validated intake/transfe
   assert.equal(fixture.retrievals, 3);
 
   await turn('yes');
+  assert.equal(fixture.forms.length, 0);
+  assert.equal(fixture.handoff.data.offerStage, 'confirmation');
+  assert.deepEqual(fixture.sent.at(-1).quickReplies, customerMessages.confirmationButtons);
+  await turn(customerMessages.confirmationButtons[0]);
   assert.equal(fixture.forms.length, 1);
   assert.equal(fixture.handoff.status, 'form_pending');
   assert.equal(fixture.transfers.length, 0);

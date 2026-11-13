@@ -62,6 +62,15 @@ http.createServer(async (req, res) => {
         ] }
       ]);
     }
+    if (scenario === 'exposure-content') {
+      const exposureUrl = 'https://manufacturer.example.com/products/cz499r';
+      const text = 'The supplied warning does not establish product-specific exposure conditions.';
+      return message([
+        { ...result, content: [{ ...result.content[0], url: exposureUrl, title: 'Synthetic product warning information' }] },
+        { type: 'text', text, citations: [{ ...finding.citations[0], url: exposureUrl,
+          title: 'Synthetic product warning information', cited_text: text }] }
+      ]);
+    }
     if (scenario === 'pause') {
       if (body.messages.length === 1) return message([{
         type: 'server_tool_use', id: 'srvtoolu_test', name: 'web_search', input: { query: 'Example product' }
@@ -87,6 +96,7 @@ http.createServer(async (req, res) => {
     answer.sourceLabels = [context.retrieval.allowedSourceLabels.at(-1)];
     if (['manual', 'manual-clarify-loop'].includes(scenario)) answer.reply = 'Here is the [instruction manual](https://manufacturer.example.com/manuals/example-model-100.pdf).';
     if (scenario === 'answer-stray-customer') answer.informationNeeded = 'customer';
+    if (scenario === 'exposure-content') answer.reply = 'The supplied warning does not establish product-specific exposure conditions.';
   } else if (['clarify', 'clarify-missing-pending'].includes(scenario)) {
     answer.status = 'clarify';
     answer.reply = 'Which product model do you have?';

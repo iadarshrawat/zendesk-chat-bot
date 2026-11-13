@@ -21,7 +21,7 @@ const ANSWER_SCHEMA = {
       anyOf: [{ type: 'string' }, { type: 'null' }]
     },
     offerAgent: {
-      description: 'Request a backend consent offer for explicit human help, a concrete human-only action, or a referral to our support business (including its request form) or support contact by phone/portal. Our own intake uses this chat, never a website-form detour. False for essential clarify, document links alone, or a request already in progress. This never confirms consent or transfer.',
+      description: 'Request a plain-text backend invitation without buttons; customer interest triggers separate confirmation buttons before intake. Use for explicit human help, a concrete human-only action, or a referral to our support business (including its request form) or support contact by phone/portal. Our own intake uses this chat, never a website-form detour. False for essential clarify, document links alone, or a request already in progress. This never confirms consent or transfer.',
       type: 'boolean'
     },
     informationNeeded: {

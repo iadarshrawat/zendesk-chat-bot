@@ -32,7 +32,12 @@ const mockSources = new Map([
     }
   `],
   ['../src/services/escalation/intent/index.js', `
-    export async function wantsHumanSupport() { return globalThis.handoffRoutingFixture.humanRequested; }
+    export async function wantsHumanSupport() {
+      const fixture = globalThis.handoffRoutingFixture;
+      fixture.classifierCalls += 1;
+      if (fixture.classifierUnavailable) throw new Error('Synthetic classifier outage');
+      return fixture.humanRequested;
+    }
   `],
   ['../src/api/sunshine/client/index.js', `
     export function createSunshineClient() { return {}; }
@@ -65,7 +70,7 @@ const hooks = registerHooks({
 });
 const { processMessageEvent } = await import('../src/services/messaging/dispatch/index.js');
 const { prepareHandoffReply, confirmHandoffReply } = await import('../src/services/escalation/index.js');
-const { acceptsAgentOffer, recommendsSupportContact, hasAgentOfferQuestion, withoutTrailingAgentOffer, agentOfferClarification } =
+const { acceptsAgentOffer, acceptsAgentConnectionRequest, recommendsSupportContact, hasAgentOfferQuestion, withoutTrailingAgentOffer, agentOfferClarification } =
   await import('../src/common/messaging/handoff/index.js');
 const { customerMessages } = await import('../src/lib/message/index.js');
 test.after(() => {
@@ -82,6 +87,8 @@ function reset(status) {
   fixture.forms = 0;
   fixture.knowledge = [];
   fixture.humanRequested = false;
+  fixture.classifierUnavailable = false;
+  fixture.classifierCalls = 0;
   fixture.transfers = [];
   fixture.owner = 'test-bot';
 }
@@ -96,6 +103,20 @@ function customerEvent(text) {
       message: { id: `test-message-${sequence}`, author: { type: 'user', userId: 'test-user' }, content: { type: 'text', text } }
     }
   };
+}
+
+// A delivered text invitation records interest; it never opens intake itself.
+async function acceptSuggestion(text = 'yes') {
+  await processMessageEvent(customerEvent(text));
+  assert.equal(fixture.forms, 0);
+  assert.equal(fixture.state.status, 'offer_pending');
+  assert.equal(fixture.state.data.offerStage, 'confirmation');
+  assert.ok(fixture.sent.at(-1).quickReplies.length > 0);
+  return fixture.sent.at(-1);
+}
+
+async function confirmAgent(text = customerMessages.confirmationButtons[0]) {
+  await processMessageEvent(customerEvent(text));
 }
 
 for (const status of [null, 'cancelled', 'offer_pending', 'form_pending', 'form_sending']) {
@@ -129,12 +150,15 @@ test('actual pending-form help still reopens the intake form', async () => {
   assert.equal(fixture.knowledge.length, 0);
 });
 
-test('an explicit human request still receives the backend agent offer', async () => {
+test('an explicit human request first receives a plain backend invitation', async () => {
   reset(null);
   fixture.humanRequested = true;
   await processMessageEvent(customerEvent('I want to speak to a human agent'));
   assert.equal(fixture.sent.length, 1);
-  assert.ok(fixture.sent[0].quickReplies.length > 0);
+  assert.equal(fixture.sent[0].quickReplies, undefined);
+  assert.equal(fixture.sent[0].text, customerMessages.agentSuggestion);
+  assert.equal(fixture.state.data.offerStage, 'invitation');
+  assert.equal(fixture.forms, 0);
   assert.equal(fixture.knowledge.length, 0);
 });
 
@@ -155,16 +179,17 @@ test('phone and portal recommendations retain useful guidance and await consent 
     const { event, result, message } = await prepareAnswer(guidance);
     assert.ok(message.text.startsWith(guidance));
     assert.ok(message.text.includes('our support team here'));
-    assert.ok(message.quickReplies.length > 0);
+    assert.equal(message.quickReplies, undefined);
     assert.equal(fixture.state.status, 'offer_sending');
     assert.equal(fixture.forms, 0);
-    assert.equal(result.pendingQuestion, customerMessages.agentOffer);
+    assert.equal(result.pendingQuestion, null);
     await confirmHandoffReply(event, { messages: [{ id: 'verified-contact-offer' }] });
     assert.equal(fixture.state.status, 'offer_pending');
     assert.equal(fixture.state.offerMessageId, 'verified-contact-offer');
     assert.equal(fixture.forms, 0);
 
-    await processMessageEvent(customerEvent('yes, please connect me with an agent'));
+    await acceptSuggestion('yes, please connect me with an agent');
+    await confirmAgent();
     assert.equal(fixture.state.status, 'form_pending');
     assert.equal(fixture.forms, 1);
     assert.equal(fixture.state.formMessageId, 'delivered-form');
@@ -187,15 +212,18 @@ test('own request-form referrals are replaced by the chat offer even when the mo
   ]) {
     reset(null);
     const { event, message } = await prepareAnswer(`Your model is CZ225ER.\n\n${referral}`);
-    assert.equal(message.text, `Your model is CZ225ER.\n\n${customerMessages.agentOffer}`);
-    assert.ok(message.quickReplies.length > 0);
+    assert.equal(message.text, `Your model is CZ225ER.\n\n${customerMessages.agentSuggestion}`);
+    assert.equal(message.quickReplies, undefined);
     assert.equal(fixture.forms, 0);
     await confirmHandoffReply(event, { messages: [{ id: 'own-support-offer' }] });
     await processMessageEvent(customerEvent('from where i get request form ?'));
     assert.equal(fixture.state.status, 'offer_pending');
+    assert.equal(fixture.state.data.offerStage, 'invitation');
+    assert.equal(fixture.sent.at(-1).quickReplies, undefined);
     assert.equal(fixture.forms, 0);
     assert.equal(fixture.knowledge.length, 0);
-    await processMessageEvent(customerEvent('yes'));
+    await acceptSuggestion();
+    await confirmAgent();
     assert.equal(fixture.forms, 1);
     assert.equal(fixture.state.status, 'form_pending');
     await processMessageEvent(customerEvent('I did not find the request form for CZ225ER'));
@@ -253,7 +281,8 @@ test('a confirmed contact offer runs intake and transfers once only after a vali
   reset(null);
   const { event } = await prepareAnswer(portalGuidance);
   await confirmHandoffReply(event, { messages: [{ id: 'delivered-contact-offer' }] });
-  await processMessageEvent(customerEvent('yes'));
+  await acceptSuggestion();
+  await confirmAgent();
   assert.equal(fixture.forms, 1);
   assert.equal(fixture.transfers.length, 0);
 
@@ -327,7 +356,7 @@ test('documents, ordinary support pages, negated contact and emergency direction
 test('a trailing generated offer is replaced without discarding the answer or contact route', async () => {
   reset(null);
   const { message } = await prepareAnswer(`${portalGuidance}\n\nWould you like me to connect you with an agent?`);
-  assert.equal(message.text, `${portalGuidance}\n\n${customerMessages.agentOffer}`);
+  assert.equal(message.text, `${portalGuidance}\n\n${customerMessages.agentSuggestion}`);
 });
 
 test('replacing a generated offer preserves immediate safety guidance in the same sentence', async () => {
@@ -337,7 +366,7 @@ test('replacing a generated offer preserves immediate safety guidance in the sam
   ]) {
     reset(null);
     const { message } = await prepareAnswer(reply);
-    assert.equal(message.text, `${guidance}\n\n${customerMessages.agentOffer}`);
+    assert.equal(message.text, `${guidance}\n\n${customerMessages.agentSuggestion}`);
     assert.equal(fixture.forms, 0);
   }
 });
@@ -347,13 +376,13 @@ const conditionalConnectionOffers = [
   "If you'd like us to help coordinate with Comfort Zone or explore other options on your behalf, we can connect you with our support team. Let us know how you'd like to proceed."
 ];
 
-test('the reported conditional connection offers become delivered backend offers and Yes opens intake once', async () => {
+test('reported conditional connection offers invite first and require a second confirmation before intake', async () => {
   for (const legacyOffer of conditionalConnectionOffers) {
     reset(null);
     const guidance = 'Your corrected heater model is CZ225ER. Keep the product label available for support.';
     const { event, result, message } = await prepareAnswer(`${guidance}\n\n${legacyOffer}`);
-    assert.equal(message.text, `${guidance}\n\n${customerMessages.agentOffer}`);
-    assert.equal(result.pendingQuestion, customerMessages.agentOffer);
+    assert.equal(message.text, `${guidance}\n\n${customerMessages.agentSuggestion}`);
+    assert.equal(result.pendingQuestion, null);
     assert.equal(fixture.state.status, 'offer_sending');
     assert.ok(!message.text.includes('coordinate with Comfort Zone'));
     assert.equal(fixture.forms, 0);
@@ -361,7 +390,8 @@ test('the reported conditional connection offers become delivered backend offers
     assert.equal(fixture.state.status, 'offer_pending');
     assert.equal(fixture.state.offerMessageId, 'legacy-connection-offer');
 
-    await processMessageEvent(customerEvent('yes'));
+    await acceptSuggestion();
+    await confirmAgent();
     assert.equal(fixture.forms, 1);
     assert.equal(fixture.state.status, 'form_pending');
     assert.deepEqual(fixture.knowledge, []);
@@ -391,14 +421,15 @@ test('a pure generated agent offer mislabeled as clarification becomes backend c
     const { event, result, message } = await prepareAnswer(legacyOffer, {
       status: 'clarify', pendingQuestion: legacyOffer, informationNeeded: 'customer'
     });
-    assert.equal(message.text, customerMessages.agentOffer);
+    assert.equal(message.text, customerMessages.agentSuggestion);
     assert.equal(result.status, 'conversation');
     assert.equal(result.informationNeeded, 'none');
-    assert.equal(result.pendingQuestion, customerMessages.agentOffer);
+    assert.equal(result.pendingQuestion, null);
     assert.equal(fixture.forms, 0);
     assert.equal(fixture.state.status, 'offer_sending');
     await confirmHandoffReply(event, { messages: [{ id: 'normalized-consent-offer' }] });
-    await processMessageEvent(customerEvent('yes'));
+    await acceptSuggestion();
+    await confirmAgent();
     assert.equal(fixture.forms, 1);
     assert.equal(fixture.state.status, 'form_pending');
     assert.deepEqual(fixture.knowledge, []);
@@ -413,12 +444,13 @@ test('grounded guidance plus an agent offer does not become a customer detail qu
   const { event, result, message } = await prepareAnswer(reply, {
     status: 'clarify', pendingQuestion: reply, informationNeeded: 'customer'
   });
-  assert.equal(message.text, `${guidance}\n\n${customerMessages.agentOffer}`);
+  assert.equal(message.text, `${guidance}\n\n${customerMessages.agentSuggestion}`);
   assert.notEqual(result.status, 'clarify');
-  assert.equal(result.pendingQuestion, customerMessages.agentOffer);
+  assert.equal(result.pendingQuestion, null);
   assert.equal(fixture.state.status, 'offer_sending');
   await confirmHandoffReply(event, { messages: [{ id: 'guidance-with-consent' }] });
-  await processMessageEvent(customerEvent('yes'));
+  await acceptSuggestion();
+  await confirmAgent();
   assert.equal(fixture.forms, 1);
   assert.deepEqual(fixture.knowledge, []);
 });
@@ -550,12 +582,13 @@ test('warranty verification requiring an agent offers consent without claiming c
   reset(null);
   const guidance = 'The purchase date alone does not confirm coverage of this part. Our support team needs to verify the warranty and authorize any replacement.';
   const { event, message } = await prepareAnswer(guidance, { offerAgent: true });
-  assert.equal(message.text, `${guidance}\n\n${customerMessages.agentOffer}`);
-  assert.ok(message.quickReplies.length > 0);
+  assert.equal(message.text, `${guidance}\n\n${customerMessages.agentSuggestion}`);
+  assert.equal(message.quickReplies, undefined);
   assert.equal(fixture.forms, 0);
   assert.equal(fixture.transfers.length, 0);
   await confirmHandoffReply(event, { messages: [{ id: 'warranty-review-offer' }] });
-  await processMessageEvent(customerEvent('yes please'));
+  await acceptSuggestion('yes please');
+  await confirmAgent();
   assert.equal(fixture.forms, 1);
   assert.equal(fixture.state.status, 'form_pending');
   assert.equal(fixture.transfers.length, 0);
@@ -566,10 +599,201 @@ test('follow-up policy offers an agent follow-up and retains the external manufa
   fixture.state.data.supportPolicy = { mode: 'follow_up', followUpHours: 24 };
   const guidance = 'For manufacturer service, call Example Maker customer support at +1 555 010 0200.';
   const { event, message } = await prepareAnswer(guidance);
-  assert.equal(message.text, `${guidance}\n\n${customerMessages.followUpAgentOffer}`);
-  assert.deepEqual(message.quickReplies, customerMessages.followUpConfirmationButtons);
+  assert.equal(message.text, `${guidance}\n\n${customerMessages.followUpAgentSuggestion}`);
+  assert.equal(message.quickReplies, undefined);
   await confirmHandoffReply(event, { messages: [{ id: 'follow-up-offer' }] });
-  await processMessageEvent(customerEvent('yes'));
+  await acceptSuggestion();
+  assert.deepEqual(fixture.sent.at(-1).quickReplies, customerMessages.followUpConfirmationButtons);
+  await confirmAgent(customerMessages.followUpConfirmationButtons[0]);
   assert.equal(fixture.forms, 1);
   assert.equal(fixture.state.data.supportPolicy.mode, 'follow_up');
+});
+
+test('a positive reply to a delivered text invitation shows buttons without opening intake', async () => {
+  for (const reply of ['yes', 'yes please', 'haan', 'हाँ', 'ji', 'connect me to an agent']) {
+    reset('offer_pending');
+    fixture.state.data.offerStage = 'invitation';
+    fixture.state.offerMessageId = 'delivered-plain-invitation';
+    fixture.humanRequested = reply === 'connect me to an agent';
+    const message = await acceptSuggestion(reply);
+    assert.equal(message.text, customerMessages.agentOffer);
+    assert.deepEqual(message.quickReplies, customerMessages.confirmationButtons);
+    assert.equal(fixture.transfers.length, 0);
+    assert.deepEqual(fixture.knowledge, []);
+    await confirmAgent();
+    assert.equal(fixture.forms, 1);
+    assert.equal(fixture.state.status, 'form_pending');
+  }
+});
+
+test('an explicit positive payload after an invitation still only requests confirmation', async () => {
+  reset('offer_pending');
+  fixture.state.data.offerStage = 'invitation';
+  fixture.state.offerMessageId = 'delivered-plain-invitation';
+  const event = customerEvent('');
+  event.payload.message.content.payload = 'ESCALATE_TO_AGENT';
+  await processMessageEvent(event);
+  assert.equal(fixture.forms, 0);
+  assert.equal(fixture.state.data.offerStage, 'confirmation');
+  assert.deepEqual(fixture.sent.at(-1).quickReplies, customerMessages.confirmationButtons);
+});
+
+test('replaying the positive invitation reply never accepts its newly rendered confirmation', async () => {
+  reset('offer_pending');
+  fixture.state.data.offerStage = 'invitation';
+  fixture.state.offerMessageId = 'delivered-plain-invitation';
+  const event = customerEvent('yes');
+  await processMessageEvent(event);
+  const confirmationCount = fixture.sent.length;
+  await processMessageEvent(event);
+  assert.equal(fixture.sent.length, confirmationCount);
+  assert.equal(fixture.forms, 0);
+  assert.equal(fixture.state.data.offerStage, 'confirmation');
+  await confirmAgent();
+  assert.equal(fixture.forms, 1);
+});
+
+test('a declined plain invitation is cancelled and an unrelated later Yes does not revive it', async () => {
+  reset('offer_pending');
+  fixture.state.data.offerStage = 'invitation';
+  fixture.state.offerMessageId = 'delivered-plain-invitation';
+  await processMessageEvent(customerEvent('no thanks'));
+  assert.equal(fixture.state.status, 'cancelled');
+  assert.equal(fixture.forms, 0);
+  assert.ok(fixture.sent.every(message => !message.quickReplies));
+  await processMessageEvent(customerEvent('yes'));
+  assert.deepEqual(fixture.knowledge, ['yes']);
+  assert.equal(fixture.forms, 0);
+});
+
+test('a product-detail answer is not mistaken for acceptance of a plain invitation', async () => {
+  reset('offer_pending');
+  fixture.state.data.offerStage = 'invitation';
+  fixture.state.offerMessageId = 'delivered-plain-invitation';
+  const question = 'Is the fan now oscillating?';
+  const { event, message } = await prepareAnswer(question, {
+    status: 'clarify', pendingQuestion: question, informationNeeded: 'customer'
+  });
+  assert.equal(message.text, question);
+  assert.equal(message.quickReplies, undefined);
+  assert.equal(fixture.state.status, 'cancelled');
+  await confirmHandoffReply(event, { messages: [{ id: 'delivered-current-product-question' }] });
+  await processMessageEvent(customerEvent('yes'));
+  assert.deepEqual(fixture.knowledge, ['yes']);
+  assert.equal(fixture.forms, 0);
+});
+
+test('undelivered invitations and confirmations retry their own stage without advancing intake', async () => {
+  for (const stage of ['invitation', 'confirmation']) {
+    reset('offer_sending');
+    fixture.state.data.offerStage = stage;
+    fixture.state.data.productQuestionPending = true;
+    await processMessageEvent(customerEvent('yes'));
+    assert.equal(fixture.forms, 0);
+    assert.equal(fixture.state.status, 'offer_pending');
+    assert.equal(fixture.state.data.offerStage, stage);
+    if (stage === 'invitation') {
+      assert.equal(fixture.sent.at(-1).quickReplies, undefined);
+      assert.equal(fixture.sent.at(-1).text, customerMessages.agentSuggestion);
+      await acceptSuggestion();
+    } else {
+      assert.deepEqual(fixture.sent.at(-1).quickReplies, customerMessages.confirmationButtons);
+    }
+    await confirmAgent();
+    assert.equal(fixture.forms, 1);
+  }
+});
+
+test('orphan and stale agent buttons cannot bypass the initial plain invitation', async () => {
+  for (const status of [null, 'cancelled']) {
+    for (const value of ['ESCALATE_TO_AGENT', customerMessages.confirmationButtons[0]]) {
+      reset(status);
+      const event = customerEvent(value === 'ESCALATE_TO_AGENT' ? '' : value);
+      if (value === 'ESCALATE_TO_AGENT') event.payload.message.content.payload = value;
+      await processMessageEvent(event);
+      assert.equal(fixture.forms, 0);
+      assert.equal(fixture.transfers.length, 0);
+      assert.equal(fixture.state.data.offerStage, 'invitation');
+      assert.equal(fixture.sent.at(-1).text, customerMessages.agentSuggestion);
+      assert.equal(fixture.sent.at(-1).quickReplies, undefined);
+    }
+  }
+});
+
+test('backend fallback replies invite in plain text before a positive reply displays confirmation buttons', async () => {
+  for (const fallback of [customerMessages.timeout, customerMessages.answerUnavailable, customerMessages.brandUnknown]) {
+    reset(null);
+    const { event, result, message } = await prepareAnswer(fallback, { status: 'insufficient', offerAgent: true });
+    assert.ok(message.text.includes(customerMessages.agentSuggestion));
+    assert.equal(message.quickReplies, undefined);
+    assert.equal(result.pendingQuestion, null);
+    assert.equal(fixture.state.data.offerStage, 'invitation');
+    assert.equal(fixture.forms, 0);
+    await confirmHandoffReply(event, { messages: [{ id: 'delivered-fallback-invitation' }] });
+    const confirmation = await acceptSuggestion();
+    assert.deepEqual(confirmation.quickReplies, customerMessages.confirmationButtons);
+    assert.equal(fixture.forms, 0);
+    assert.equal(fixture.transfers.length, 0);
+  }
+});
+
+test('form-help and handoff-status questions repeat the current offer stage without accepting it', async () => {
+  for (const stage of ['invitation', 'confirmation']) {
+    for (const question of ['I cannot find the form', 'any update?']) {
+      reset('offer_pending');
+      fixture.state.data.offerStage = stage;
+      fixture.state.offerMessageId = `delivered-${stage}`;
+      await processMessageEvent(customerEvent(question));
+      assert.equal(fixture.state.status, 'offer_pending');
+      assert.equal(fixture.state.data.offerStage, stage);
+      assert.equal(fixture.forms, 0);
+      assert.equal(fixture.transfers.length, 0);
+      assert.deepEqual(fixture.knowledge, []);
+      assert.equal(fixture.sent.length, 1);
+      if (stage === 'invitation') {
+        assert.equal(fixture.sent[0].text, customerMessages.agentSuggestion);
+        assert.equal(fixture.sent[0].quickReplies, undefined);
+      } else {
+        assert.equal(fixture.sent[0].text, customerMessages.agentOffer);
+        assert.deepEqual(fixture.sent[0].quickReplies, customerMessages.confirmationButtons);
+      }
+    }
+  }
+});
+
+test('clear connection commands advance or retry an existing offer when the classifier is unavailable', async () => {
+  for (const [status, stage] of [['offer_pending', 'invitation'], ['offer_sending', 'confirmation']]) {
+    reset(status);
+    fixture.state.data.offerStage = stage;
+    fixture.state.offerMessageId = status === 'offer_pending' ? 'delivered-plain-invitation' : null;
+    fixture.classifierUnavailable = true;
+    await processMessageEvent(customerEvent('connect me to an agent'));
+    assert.equal(fixture.classifierCalls, 0);
+    assert.equal(fixture.state.status, 'offer_pending');
+    assert.equal(fixture.state.data.offerStage, 'confirmation');
+    assert.deepEqual(fixture.sent.at(-1).quickReplies, customerMessages.confirmationButtons);
+    assert.equal(fixture.forms, 0);
+    assert.equal(fixture.transfers.length, 0);
+    assert.deepEqual(fixture.knowledge, []);
+  }
+});
+
+test('connection commands remain distinct from quoted, negated or conditional requests', () => {
+  for (const text of [
+    'connect me to an agent',
+    'please transfer me to your support team',
+    'I’d like to speak with a human agent',
+    'Can you please connect me with an agent?',
+    'yes, connect me to an agent, please'
+  ]) assert.equal(acceptsAgentConnectionRequest(text), true, text);
+  for (const text of [
+    'Do not connect me to an agent.',
+    '"connect me to an agent"',
+    'For example, connect me to an agent.',
+    'If I ask you to connect me to an agent, what happens?',
+    'How do I connect to an agent?',
+    'connect me to an agent but first send me the manual',
+    'I want to speak with an agent after you answer my question'
+  ]) assert.equal(acceptsAgentConnectionRequest(text), false, text);
+  assert.equal(acceptsAgentOffer('connect me to an agent'), false);
 });

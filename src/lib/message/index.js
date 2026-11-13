@@ -9,8 +9,10 @@ export const customerMessages = Object.freeze({
   missingAccessoryProductQuestion: 'Which product or model is the missing part or accessory for?',
   missingAccessoryReview: product =>
     `For the missing part or accessory for ${product}, our support team needs to review replacement options and verify any applicable warranty coverage. Availability, coverage and any cost still need confirmation.`,
-  agentOffer: "If you'd like, I can help you connect with our support team here. Would you like to continue? I'll ask for the details needed to request support.",
-  followUpAgentOffer: "If you'd like, I can help request an agent follow-up for you here. Would you like to continue? I'll ask for the details needed to request support.",
+  agentSuggestion: "If you'd like, I can help you connect with our support team here.",
+  followUpAgentSuggestion: "If you'd like, I can help request an agent follow-up for you here.",
+  agentOffer: "Would you like to continue with an agent request? Please choose Yes or Cancel below. I'll ask for the details needed to request support.",
+  followUpAgentOffer: "Would you like to continue with an agent follow-up request? Please choose Yes or Cancel below. I'll ask for the details needed to request support.",
   formPrompt: 'To request help from an agent, complete and submit the form below. Sending a chat message does not submit the form.',
   followUpFormPrompt:
     'To request follow-up from an agent, complete and submit the form below. Sending a chat message does not submit the form.',

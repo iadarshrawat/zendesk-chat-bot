@@ -209,7 +209,9 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
       webSearchUsed: result.diagnostics?.webSearchUsed,
       backendWorkflow: result.backendWorkflow || null,
       handoffStatus: event._handoff?.status || 'none',
-      agentOfferDelivered: event._outgoingAgentOffer === true
+      agentOfferDelivered: event._outgoingAgentOffer === true,
+      agentOfferStage: ['invitation', 'confirmation'].includes(event._handoff?.data.offerStage)
+        ? event._handoff.data.offerStage : null
     };
     logStage('turn.summary', summary);
 

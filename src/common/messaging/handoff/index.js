@@ -1,5 +1,12 @@
 const ACCEPTANCE =
   /^(?:(?:yes|yeah|yep|sure|okay|ok|haan|han|ha|ji|bilkul|हाँ|हां|जी)(?:[,\s]+(?:please|thanks|thank you|go ahead|connect me(?:\s+(?:to|with)\s+(?:(?:an?|the|your)\s+)?(?:agent|human|representative|support team))?)){0,2}|please do|go ahead)[.!\s]*$/i;
+const CONNECTION_RECIPIENT = '(?:(?:an?|the|your)\\s+)?(?:human\\s+)?(?:agent|representative|support team|human)';
+const CONNECTION_REQUEST = new RegExp(
+  `^(?:(?:yes|yeah|sure)[,\\s]+)?(?:(?:please|kindly)\\s+)?(?:` +
+    `(?:(?:can|could|would) you (?:please )?)?(?:connect|transfer) me (?:to|with) ${CONNECTION_RECIPIENT}|` +
+    `(?:i want|i would like|i'd like) to (?:speak|talk|connect) (?:to|with) ${CONNECTION_RECIPIENT}` +
+  `)(?:[,\\s]+please)?[.!?\\s]*$`, 'i'
+);
 const CANCELLATION =
   /^(?:no(?: thanks| thank you)?|(?:no[,\s]+)?cancel(?: (?:it|the request|agent request|escalation|handoff))?|never mind|nevermind|not now|nahi|nahin|नहीं)[.!\s]*$/i;
 const FORM_HELP =
@@ -53,6 +60,11 @@ const UNSUPPORTED_CLAIMS = [
 
 export function acceptsAgentOffer(text) {
   return ACCEPTANCE.test(String(text || '').trim());
+}
+
+/** A clear response to an existing invitation must work even if the model is unavailable. */
+export function acceptsAgentConnectionRequest(text) {
+  return CONNECTION_REQUEST.test(String(text || '').trim().replace(/[’‘]/g, "'"));
 }
 
 export function cancelsAgentRequest(text, payload) {
