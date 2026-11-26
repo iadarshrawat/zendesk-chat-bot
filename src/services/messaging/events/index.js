@@ -198,6 +198,7 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
       conversationId,
       { ...outgoing, text: displayReply, brand: supportBrand },
       {
+        brandId: event.payload.conversation.brandId,
         timeoutMs: deliveryTimeout(RAG_CONFIG.conversation.sendTimeoutMs ?? 10_000)
       }
     );

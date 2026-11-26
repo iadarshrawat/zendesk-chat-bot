@@ -2,6 +2,22 @@ import 'dotenv/config';
 import { normalizeKnowledgeKey } from '../../common/rag/normalization/index.js';
 import { PRODUCT_PORTFOLIO, PORTFOLIO_SOURCE_URL } from '../productPortfolio/index.js';
 
+const DEFAULT_AVATAR_URLS = Object.freeze({
+  'mr-brand': 'https://mrbrands.com/favicon.png',
+  'comfort-zone': 'https://cdn.shopify.com/s/files/1/1555/0115/files/favicon_32x32_384d04b8-9c4d-4a47-be64-8dbac401c027.png?v=1773162446'
+});
+
+function normalizeAvatarUrl(value) {
+  if (value === '' || value == null) return '';
+  try {
+    const url = new URL(value);
+    if (typeof value !== 'string' || url.protocol !== 'https:' || url.username || url.password) throw new Error();
+    return url.href;
+  } catch {
+    throw new TypeError('Brand avatarUrl must be an HTTPS image URL without credentials');
+  }
+}
+
 function compactStrings(values) {
   const nonEmptyValues = values.map(value => String(value || '').trim()).filter(Boolean);
 
@@ -44,6 +60,7 @@ function buildBrand({
   widgetEnvName,
   instructions = '',
   officialDomains = [],
+  avatarUrl = DEFAULT_AVATAR_URLS[key] || '',
   supportMode = DEFAULT_SUPPORT_POLICY.mode,
   followUpHours = DEFAULT_SUPPORT_POLICY.followUpHours
 }) {
@@ -52,6 +69,7 @@ function buildBrand({
     displayName,
     widgetEnvName,
     instructions,
+    avatarUrl: normalizeAvatarUrl(avatarUrl),
     officialDomains: Object.freeze(officialDomains.map(domain => domain.trim().toLowerCase())),
     supportPolicy: readSupportPolicy({ mode: supportMode, followUpHours }),
     aliases: compactStrings([key, displayName, ...aliases]),

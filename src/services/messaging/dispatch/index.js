@@ -69,7 +69,7 @@ export async function processMessageEvent(event) {
             if (error.code === 'HANDOFF_CONFLICT') return;
             // An in-flight external transfer must be reconciled before any further customer-visible send.
             if (['transferring', 'transfer_unknown', 'transferred'].includes(event._handoff?.status)) throw error;
-            await sendSunshineMessage(conversation.id, customerMessages.handoffUnavailable);
+            await sendSunshineMessage(conversation.id, customerMessages.handoffUnavailable, { brandId: conversation.brandId });
             return;
           }
           await processCustomerMessage(event, conversation.id, conversation.activeSwitchboardIntegration, {

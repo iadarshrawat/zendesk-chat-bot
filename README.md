@@ -16,6 +16,8 @@ Customer replies retain essential explanations and show approved URLs only as Su
 
 The dedicated Comfort Zone widget supports Comfort Zone products only. Its catalog/partition, planner and answer policy retain this boundary; general web research as well as document lookup uses its approved official domains. A semantic `productScope` decision stops another manufacturer's request before product answers, accessory handoff or form referrals. Missing Comfort Zone catalog records still allow research. Warranty evidence extracts the current product's literal manufacturer separately from retailer/distributor details; another manufacturer's claim cannot overwrite the Comfort Zone case or trigger its review workflow. The Mr Brands widget retains its broader manufacturer portfolio. Both widgets share receipt/photo intake, human-review wording and button-only resource links.
 
+Bot replies, welcome messages and handoff forms include the support brand's `author.avatarUrl`. Official Mr Brands and Comfort Zone logo URLs are configured in `src/config/brands/index.js`; a `SUPPORT_BRANDS_JSON` entry can override its `avatarUrl` with a publicly accessible HTTPS JPG, PNG or GIF image URL. The conversation's mapped brand selects the avatar, including when another manufacturer's products are discussed. See Zendesk's [Author reference](https://github.com/zendesk/sunshine-conversations-javascript/blob/master/docs/Author.md#properties).
+
 ```dotenv
 BOT_OFFICIAL_LINK_DOMAINS=mrbrands.com,comfortzoneproducts.com,mrbrands.zendesk.com
 BOT_ATTACHMENT_ALLOWED_HOSTS=

@@ -124,7 +124,7 @@ async function transition(event, changes, rememberEvent = true) {
  * @returns {Promise<void>} Sends the status and updates question context when needed.
  */
 async function sendHandoffMessage(event, text) {
-  const response = await sendSunshineMessage(event.payload.conversation.id, text);
+  const response = await sendSunshineMessage(event.payload.conversation.id, text, { brandId: event.payload.conversation.brandId });
   if (event._handoff?.data.productQuestionPending) {
     await transition(event, {
       data: { ...event._handoff.data, productQuestionPending: false, lastQuestionMessageId: deliveredMessageId(response) }
@@ -148,7 +148,7 @@ async function startIntake(event) {
     data: { categories, supportPolicy, lastEventId: eventId(event) }
   });
   const prompt = supportPolicy.mode === 'follow_up' ? customerMessages.followUpFormPrompt : customerMessages.formPrompt;
-  const response = await sendHandoffForm(event.payload.conversation.id, categories, { prompt });
+  const response = await sendHandoffForm(event.payload.conversation.id, categories, { prompt, brandId: event.payload.conversation.brandId });
   await transition(event, { status: 'form_pending', formMessageId: deliveredMessageId(response) });
 }
 
@@ -432,7 +432,9 @@ async function prepareOffer(event, offerStage = 'invitation') {
  */
 async function sendBackendOffer(event, offerStage = 'invitation') {
   await prepareOffer(event, offerStage);
-  const response = await sendSunshineMessage(event.payload.conversation.id, handoffOffer(event, offerStage));
+  const response = await sendSunshineMessage(event.payload.conversation.id, handoffOffer(event, offerStage), {
+    brandId: event.payload.conversation.brandId
+  });
   await confirmHandoffReply(event, response);
 }
 

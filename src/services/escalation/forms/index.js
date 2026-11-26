@@ -37,11 +37,11 @@ export async function getHandoffCategories() {
  * Send visible instructions followed by the required customer-details form.
  * @param {string} conversationId - Sunshine conversation ID.
  * @param {Array<Object>} categories - Backend-approved category choices.
- * @param {Object} options - Optional mode-specific instruction text.
+ * @param {Object} options - Optional mode-specific instruction text and conversation brandId.
  * @returns {Promise<Object>} The delivered form response, including its message ID.
  */
-export async function sendHandoffForm(conversationId, categories, { prompt = customerMessages.formPrompt } = {}) {
-  await sendSunshineMessage(conversationId, prompt);
+export async function sendHandoffForm(conversationId, categories, { prompt = customerMessages.formPrompt, brandId } = {}) {
+  await sendSunshineMessage(conversationId, prompt, { brandId });
   return measureStage('sunshine.form_send', () =>
     sendSunshineForm(
       conversationId,
@@ -57,7 +57,7 @@ export async function sendHandoffForm(conversationId, categories, { prompt = cus
         },
         { type: 'text', name: 'description', label: 'Describe Your Issue', required: true }
       ],
-      { prompt }
+      { prompt, brandId }
     )
   );
 }

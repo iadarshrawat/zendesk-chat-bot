@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isOfficialCustomerUrl, customerLinkMessage } from '../src/common/messaging/officialLinks/index.js';
 import { buildTextMessage } from '../src/services/messaging/messages/index.js';
+import { resolveSupportBrand } from '../src/config/brands/index.js';
 
 test('essential text keeps a plain label while the official URL is delivered only as a link button', () => {
   const url='https://support.mrbrands.com/hc/article_attachments/49940639335188';
   const text=`Read the assembly steps before use. [Instruction manual](${url})`;
   const payload=buildTextMessage({text,brand:'Mr Brand'});
+  assert.equal(payload.author.avatarUrl,resolveSupportBrand('mr-brand').avatarUrl);
+  assert.ok(payload.author.avatarUrl);
   assert.equal(payload.content.markdownText,'Read the assembly steps before use. Instruction manual');
   assert.deepEqual(payload.content.actions,[{type:'link',text:'Instruction manual',uri:url}]);
   assert.equal(customerLinkMessage(text,'Mr Brand').text,text);

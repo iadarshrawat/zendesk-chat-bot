@@ -9,7 +9,7 @@ import { requestOptions } from '../../../api/request/index.js';
 import { RAG_CONFIG } from '../../../config/rag/index.js';
 import { checkResponseBudget, getResponseBudget, runWithDeadline } from '../../../common/utils/responseBudget/index.js';
 import { safeErrorMetadata, startStage } from '../../../common/utils/timingLogger/index.js';
-import { getSupportBrandByWidgetId } from '../../../config/brands/index.js';
+import { getSupportBrandByWidgetId, resolveSupportBrand } from '../../../config/brands/index.js';
 import { customerMessages } from '../../../lib/message/index.js';
 import { customerLinkMessage } from '../../../common/messaging/officialLinks/index.js';
 import { hasMessageAttachment } from '../../../common/messaging/attachments/index.js';
@@ -17,13 +17,29 @@ import { hasMessageAttachment } from '../../../common/messaging/attachments/inde
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 const IGNORED_HISTORY_MESSAGE = 'What would you like to know next?';
 
+function messageSupportBrand(brand, brandId) {
+  if (brandId == null) return resolveSupportBrand(brand);
+  try {
+    return getSupportBrandByWidgetId(brandId);
+  } catch (error) {
+    if (error.code !== 'SUPPORT_BRAND_NOT_CONFIGURED') throw error;
+    return null;
+  }
+}
+
+function businessAuthor(brand) {
+  return { type: 'business', ...(brand?.avatarUrl && { avatarUrl: brand.avatarUrl }) };
+}
+
 /**
  * Build the existing business-authored text payload and optional quick-reply actions.
  * @param {string|Object} message - Text or the existing structured customer message.
+ * @param {Object} options - Optional support brand or authoritative conversation brandId.
  * @returns {Object} The Sunshine message payload with unchanged quick-reply identifiers.
  */
-export function buildTextMessage(message) {
-  const formatted = customerLinkMessage(typeof message === 'string' ? message : message.text, message?.brand, { buttonOnly: true });
+export function buildTextMessage(message, options = {}) {
+  const brand = messageSupportBrand(options.brand ?? message?.brand, options.brandId);
+  const formatted = customerLinkMessage(typeof message === 'string' ? message : message.text, brand?.key ?? message?.brand, { buttonOnly: true });
   const text = formatted.text;
   const quickReplies = typeof message === 'object' ? message.quickReplies : null;
   const hasQuickReplies = quickReplies && quickReplies.length > 0;
@@ -36,7 +52,7 @@ export function buildTextMessage(message) {
     : formatted.links.map(link => ({ type: 'link', ...link }));
 
   return {
-    author: { type: 'business' },
+    author: businessAuthor(brand),
     content: {
       type: 'text',
       markdownText: text,
@@ -49,7 +65,7 @@ export function buildTextMessage(message) {
  * Send text or quick replies within the caller's deadline and mark uncertain delivery for quarantine.
  * @param {string} conversationId - Sunshine conversation ID.
  * @param {string|Object} message - Text or the existing structured customer message.
- * @param {Object} options - Optional timeoutMs and cancellation signal for delivery.
+ * @param {Object} options - Optional support brand/brandId, timeoutMs and cancellation signal for delivery.
  * @returns {Promise<Object>} The Sunshine response data; propagates the original delivery error.
  */
 export async function sendSunshineMessage(conversationId, message, options = {}) {
@@ -72,7 +88,7 @@ export async function sendSunshineMessage(conversationId, message, options = {})
     }
 
     const sunshineClient = createSunshineClient();
-    const payload = buildTextMessage(message);
+    const payload = buildTextMessage(message, options);
     const response = await runWithDeadline(
       ({ signal, timeoutMs }) => {
         postStarted = true;
@@ -109,14 +125,14 @@ export async function sendWelcomeMessage(event) {
   const conversationId = event.payload?.conversation?.id;
   const brand = getSupportBrandByWidgetId(event.payload?.conversation?.brandId);
 
-  return sendSunshineMessage(conversationId, customerMessages.welcome(brand.displayName));
+  return sendSunshineMessage(conversationId, customerMessages.welcome(brand.displayName), { brand: brand.key });
 }
 
 /**
  * Send a form with the existing timeout and uncertain-delivery marking.
  * @param {string} conversationId - Sunshine conversation ID.
  * @param {Array<Object>} fields - Existing Sunshine form fields.
- * @param {Object} options - Optional timeoutMs and mode-specific prompt for form delivery.
+ * @param {Object} options - Optional support brand/brandId, timeoutMs and mode-specific prompt for form delivery.
  * @returns {Promise<Object>} The Sunshine response data; rejects on a form-delivery failure.
  */
 export async function sendSunshineForm(conversationId, fields, options = {}) {
@@ -127,7 +143,7 @@ export async function sendSunshineForm(conversationId, fields, options = {}) {
       client,
       conversationId,
       {
-        author: { type: 'business' },
+        author: businessAuthor(messageSupportBrand(options.brand, options.brandId)),
         content: {
           type: 'form',
           text: options.prompt || customerMessages.formPrompt,

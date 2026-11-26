@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import sharp from 'sharp';
-import { getSupportContext, getExclusiveProductManufacturer } from '../src/config/brands/index.js';
+import { getSupportContext, getExclusiveProductManufacturer, resolveSupportBrand } from '../src/config/brands/index.js';
 import { buildSupportSystemPrompt } from '../src/lib/prompt/index.js';
 import { buildPlannerMessages, normalizeQueryPlan } from '../src/common/rag/queryPlan/index.js';
 import { createReplyPipeline } from '../src/services/rag/replyPipeline/index.js';
@@ -73,6 +73,9 @@ test('a missing Comfort Zone model keeps the normal knowledge-research path and 
   assert.equal(result.status, 'answered');
   assert.equal(researched, 1);
   const payload = buildTextMessage({ text: result.reply, brand: 'Comfort Zone' });
+  assert.equal(payload.author.avatarUrl, resolveSupportBrand('comfort-zone').avatarUrl);
+  assert.ok(payload.author.avatarUrl);
+  assert.notEqual(payload.author.avatarUrl, resolveSupportBrand('mr-brand').avatarUrl);
   assert.equal(payload.content.markdownText, 'Use the controls described in your Comfort Zone manual. Official manuals');
   assert.deepEqual(payload.content.actions, [{ type: 'link', text: 'Official manuals', uri: url }]);
 });
