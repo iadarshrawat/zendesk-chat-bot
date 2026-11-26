@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+process.env.BOT_OFFICIAL_LINK_DOMAINS = 'mrbrands.com,comfortzoneproducts.com,manufacturer.example.com';
 import { buildHeuristicQueryPlan, normalizeQueryPlan } from '../src/common/rag/queryPlan/index.js';
 import { resolveDocumentRequest } from '../src/common/rag/documentRequest/index.js';
 import { normalizeConversationState, updateConversationState } from '../src/common/messaging/context/index.js';

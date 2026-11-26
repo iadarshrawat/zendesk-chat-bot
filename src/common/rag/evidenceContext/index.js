@@ -18,6 +18,8 @@ const PRODUCT_FIELDS = [
   'productName',
   'manufacturerBrand',
   'distributor',
+  'provenance',
+  'publicCatalogProvenance',
   'category',
   'productUse',
   'useCases',
@@ -49,6 +51,8 @@ const IDENTITY_FIELDS = new Set(['productId', 'productName', 'modelIds', 'altern
 const DISCOVERY_FIELDS = new Set([
   ...IDENTITY_FIELDS,
   ...DOCUMENT_LINK_FIELDS,
+  'provenance',
+  'publicCatalogProvenance',
   'category',
   'productUse',
   'useCases',

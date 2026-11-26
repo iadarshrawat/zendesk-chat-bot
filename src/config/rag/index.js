@@ -118,6 +118,8 @@ export const RAG_CONFIG = {
     classifierTimeoutMs: positiveInteger(process.env.BOT_CLASSIFIER_TIMEOUT_MS, 2500),
     plannerStageTimeoutMs: positiveInteger(process.env.BOT_PLANNER_STAGE_TIMEOUT_MS, 6000),
     historyTimeoutMs: positiveInteger(process.env.BOT_HISTORY_TIMEOUT_MS, 1500),
+    attachmentTimeoutMs: positiveInteger(process.env.BOT_ATTACHMENT_TIMEOUT_MS, 6000),
+    evidenceTimeoutMs: positiveInteger(process.env.BOT_EVIDENCE_TIMEOUT_MS, 12000),
     stateTimeoutMs: positiveInteger(process.env.BOT_STATE_TIMEOUT_MS, 5000),
     handoffStateTimeoutMs: positiveInteger(process.env.BOT_HANDOFF_STATE_TIMEOUT_MS, 5000),
     stateSaveTimeoutMs: positiveInteger(process.env.BOT_STATE_SAVE_TIMEOUT_MS, 1500),

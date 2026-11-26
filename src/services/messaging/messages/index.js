@@ -11,6 +11,8 @@ import { checkResponseBudget, getResponseBudget, runWithDeadline } from '../../.
 import { safeErrorMetadata, startStage } from '../../../common/utils/timingLogger/index.js';
 import { getSupportBrandByWidgetId } from '../../../config/brands/index.js';
 import { customerMessages } from '../../../lib/message/index.js';
+import { customerLinkMessage } from '../../../common/messaging/officialLinks/index.js';
+import { hasMessageAttachment } from '../../../common/messaging/attachments/index.js';
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 const IGNORED_HISTORY_MESSAGE = 'What would you like to know next?';
@@ -20,8 +22,9 @@ const IGNORED_HISTORY_MESSAGE = 'What would you like to know next?';
  * @param {string|Object} message - Text or the existing structured customer message.
  * @returns {Object} The Sunshine message payload with unchanged quick-reply identifiers.
  */
-function buildTextMessage(message) {
-  const text = typeof message === 'string' ? message : message.text;
+export function buildTextMessage(message) {
+  const formatted = customerLinkMessage(typeof message === 'string' ? message : message.text, message?.brand, { buttonOnly: true });
+  const text = formatted.text;
   const quickReplies = typeof message === 'object' ? message.quickReplies : null;
   const hasQuickReplies = quickReplies && quickReplies.length > 0;
   const actions = hasQuickReplies
@@ -30,14 +33,14 @@ function buildTextMessage(message) {
         text: quickReply,
         payload: quickReply.toUpperCase().replace(/[^A-Z0-9]+/g, '_')
       }))
-    : null;
+    : formatted.links.map(link => ({ type: 'link', ...link }));
 
   return {
     author: { type: 'business' },
     content: {
       type: 'text',
       markdownText: text,
-      ...(hasQuickReplies && { actions })
+      ...(actions?.length > 0 && { actions })
     }
   };
 }
@@ -235,7 +238,7 @@ export async function getConversationHistory(conversationId, { beforeMessageId =
     const history = messages
       .filter(message => {
         const text = message.content?.text || message.content?.markdownText;
-        if (typeof text !== 'string' || !text.trim()) {
+        if ((typeof text !== 'string' || !text.trim()) && !hasMessageAttachment(message)) {
           return false;
         }
 
@@ -245,7 +248,7 @@ export async function getConversationHistory(conversationId, { beforeMessageId =
       .map(message => {
         const role = message.author?.type === 'business' ? 'Bot' : 'User';
 
-        return `${role}: ${message.content.text || message.content.markdownText}`;
+        return `${role}: ${message.content.text || message.content.markdownText || '[customer uploaded a file; do not assume its contents]'}`;
       })
       .join('\n')
       .slice(-16_000);

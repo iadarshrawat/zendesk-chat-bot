@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+process.env.BOT_OFFICIAL_LINK_DOMAINS = 'mrbrands.com,comfortzoneproducts.com,manufacturer.example.com';
 import { registerHooks } from 'node:module';
 
 const baseUrl = process.env.WEB_SEARCH_SIM_BASE_URL;

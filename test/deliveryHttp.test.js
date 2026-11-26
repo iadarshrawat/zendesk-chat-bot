@@ -113,4 +113,13 @@ test('production delivery over Axios HTTP with delayed acknowledgements', { skip
     });
     assert.equal((await accepted()).length, 0);
   });
+  await t.test('essential information and official link buttons survive the real HTTP transport', async () => {
+    await reset('success');
+    await sendSunshineMessage('conversation-simulation', {brand:'Mr Brand',
+      text:'Keep your receipt for review. [Official help](https://support.mrbrands.com/hc/en-us). [Unofficial site](https://retailer.example.test/claim)'});
+    const [message]=await accepted();
+    assert.equal(message.content.markdownText,'Keep your receipt for review. Official help. Unofficial site');
+    assert.ok(!message.content.markdownText.includes('retailer.example.test'));
+    assert.deepEqual(message.content.actions,[{type:'link',text:'Official help',uri:'https://support.mrbrands.com/hc/en-us'}]);
+  });
 });

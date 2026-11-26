@@ -1,5 +1,7 @@
 # Ingestion data
 
+The application also ships a public product supplement in [`src/data/public-catalog/products.json`](../src/data/public-catalog/products.json). It was collected on 2026-11-25 from the 17-brand portfolio on the official [Mr Brands Brands page](https://www.mrbrands.com/Brands), official US storefronts and a small set of explicitly marked retailer identities. See [the collection notes](public-catalog/README.md) for source coverage and rebuilding. It supplements structured lookup at runtime; deploying the application includes the file. It does not publish a new Cosmos revision or replace existing manuals, safety sheets or policies.
+
 The supplied packages in this directory are the single source for ingestion. The application reads each ZIP directly; it extracts a temporary copy and removes that copy when validation or ingestion finishes.
 
 | Brand | Source ZIP | Catalog products | Package documents |

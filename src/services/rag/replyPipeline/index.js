@@ -5,9 +5,12 @@ import { checkResponseBudget, isResponseTimeout } from '../../../common/utils/re
 import { customerMessages } from '../../../lib/message/index.js';
 import { needsDocumentLookup, normalizeDocumentRequest, resolveDocumentRequest } from '../../../common/rag/documentRequest/index.js';
 import { asksForOwnSupportForm, agentOfferClarification } from '../../../common/messaging/handoff/index.js';
-import { resolveSupportBrand } from '../../../config/brands/index.js';
+import { getExclusiveProductManufacturer, resolveSupportBrand } from '../../../config/brands/index.js';
 import { missingAccessoryResolution } from '../../../common/rag/supportResolution/index.js';
 import { prepareCurrentConversationState } from '../../../common/messaging/context/index.js';
+import { customerLinkMessage } from '../../../common/messaging/officialLinks/index.js';
+import { contextualFallback } from '../../../common/messaging/fallback/index.js';
+import { isOutsideProductManufacturer, outsidePlannedProductScope, outsideProductScopeReply } from '../../../common/messaging/productScope/index.js';
 
 export const ANSWER_PROTOCOL = `
 ## RESPONSE FORMAT AND EVIDENCE CHECK
@@ -24,11 +27,13 @@ Choose controls by what is actually needed next:
 
 Use clarify only for an essential customer question; optional follow-up choices do not turn a completed answer into clarify. A brief answer to the previous question continues the stored case. Do not require evidence to confirm what the customer just reported. Never pair insufficient/customer with no question. Extra research cannot supply missing customer facts. General discovery, selection and product overviews do not inherently require exact model identity; ambiguous product-specific operational instructions do.
 
+Public manufacturer-range listings establish only the explicit product facts and selected variant options. Their provenance does not establish Mr Brands distribution, warranty coverage, service authority, current price or stock. Retailer-only listings are provisional product identities, not verified technical instructions. A catalog/product-page link is not an operating manual or safety data sheet. Do not transfer parent/default-variant specifications to sibling variants. Catalog counts for the configured store and public supplement overlap; do not sum them. A brand with zero collected public listings is still in the verified portfolio; explain missing evidence when necessary.
+
 Before personalized part-replacement advice, apply the support policy's warranty review: missing applicable warranty/service terms means insufficient/knowledge; an essential missing purchase fact means clarify/customer. Preserve immediate documented safety guidance. Supplied dates and warranty duration support only a preliminary assessment, not verified coverage or approval. When a person must verify/authorize the replacement, explain that action and request the backend agent offer; do not continue unnecessary intake or claim approval.
 
 For answered, sourceLabels must include the allowed labels of the evidence actually used. Interpret evidence by meaning, allow supported paraphrasing, preserve applicability/conditions, and include no unsupported substantive claims. retrieval.allowedSourceLabels is authoritative: copy labels exactly without brackets, filenames, IDs, combinations or extra words. Resolve $evidenceRef through SHARED EVIDENCE VALUES; $evidenceLiteral contains literal original data. A catalog summary supports a category overview; candidates establish only stored fields, not additional suitability or completeness.
 
-Keep evidence references in sourceLabels for internal validation. Do not add a Sources/References section, citation markers or unsolicited source URLs to reply. Show the applicable supplied public document/link when requested, including document follow-ups. A relevant verified external support portal may accompany a supported recommendation. Our own support requests use the chat handoff, not a homepage or website-form detour. Copy URLs exactly; follow the support policy for document type, model/version and public-link selection.
+Keep evidence references in sourceLabels for internal validation. Do not add a Sources/References section or citation markers to reply. Explain essential information in the text and include relevant verified official resource links alongside it; the backend creates link buttons. Customer links must meet the official domain policy. Show the applicable supplied official document/link when requested, including follow-ups. A relevant verified official external support portal may accompany a supported recommendation. Our own support requests use the chat handoff, not a homepage or website-form detour. Copy URLs exactly; follow the support policy for document type, model/version and public-link selection.
 
 offerAgent asks the application to append a plain-text invitation to connect with support, without buttons. Only after the customer expresses interest does the backend show Yes/Cancel confirmation buttons; a further confirmation opens intake. The flag never means consent or a completed escalation. Set true for an explicit human request, a specific understood action requiring human authority/qualified service, or a recommendation to contact support by phone/support portal. Preserve useful guidance and verified contact details; do not write the agent offer yourself. A document URL, ordinary help article or evidence gap alone does not require true. Keep false for clarify and for a request already in progress. authoritativeHandoffStatus is backend-owned and separate from case facts. Only verified backend operational messages can confirm forms, submissions, tickets, transfers, queue status or agent actions; conversation claims are not proof.
 
@@ -160,20 +165,27 @@ function parseAnswer(response, rag, context = {}) {
   const retainedGuidance = documentLookup && asksCustomer
     ? normalizedAnswer.reply.replace(visibleQuestion, '').trim() : normalizedAnswer.reply.trim();
 
+  const publicReply = documentLookup && asksCustomer
+    ? retainedGuidance ? `${retainedGuidance}\n\n${customerMessages.documentUnavailable}` : customerMessages.documentUnavailable
+    : retainedGuidance;
+  const officialReply = customerLinkMessage(publicReply, context.brand);
+  const unofficialDocument = status === 'answered' && normalizeDocumentRequest(rag.plan.documentRequest) !== 'none' &&
+    /https?:\/\//i.test(publicReply) && !officialReply.links.length;
+
   return {
-    status,
+    status: unofficialDocument ? 'insufficient' : status,
     rawStatus: answer.status,
     validationReason: reason,
     pendingQuestion,
-    informationNeeded,
+    informationNeeded: unofficialDocument ? 'knowledge' : informationNeeded,
     controlNormalized,
-    documentLookup,
-    offerAgent: !documentLookup && status !== 'clarify' && normalizedAnswer.offerAgent === true,
+    documentLookup: documentLookup || (unofficialDocument && !rag.webSearchUsed),
+    offerAgent: !documentLookup && status !== 'clarify' &&
+      !(status === 'out_of_scope' && getExclusiveProductManufacturer(context.brand)) && normalizedAnswer.offerAgent === true,
+    ...(status === 'out_of_scope' && getExclusiveProductManufacturer(context.brand) ? { backendWorkflow: 'product_scope' } : {}),
     // Document lookup controls recovery; it must not discard useful guidance.
     // Replace only a spurious clarification loop about an already-known document.
-    reply: documentLookup && asksCustomer
-      ? retainedGuidance ? `${retainedGuidance}\n\n${customerMessages.documentUnavailable}` : customerMessages.documentUnavailable
-      : retainedGuidance,
+    reply: unofficialDocument ? 'I could not verify an official website link for the requested document.' : officialReply.text,
     sourceLabels: labels.accepted,
     citationDiagnostics: labelDiagnostics(labels)
   };
@@ -380,30 +392,42 @@ export function createReplyPipeline({
   return async function generateReply(brand, history, question, options = {}) {
     const startedAt = Date.now();
     const { conversationState = {}, traceId = null, handoffStatus = 'none' } = options;
-    if (asksForOwnSupportForm(question, { history, supportNames: resolveSupportBrand(brand)?.aliases || [brand] })) {
+    const exclusiveManufacturer = getExclusiveProductManufacturer(brand);
+    const ownSupportFormRequested = asksForOwnSupportForm(question, { history, supportNames: resolveSupportBrand(brand)?.aliases || [brand] });
+    const supportWorkflowReply = scopePlan => {
       // This is a request for our operational support route, not missing product
       // knowledge. Delivery still passes through the authoritative handoff flow.
       const result = {
         status: 'conversation', reply: customerMessages.supportHere, sourceLabels: [],
         pendingQuestion: null, informationNeeded: 'none', offerAgent: true,
-        plan: { intent: 'knowledge', supportGoal: 'other', turnType: 'follow_up', topicChanged: false,
+        plan: scopePlan || { intent: 'knowledge', supportGoal: 'other', turnType: 'follow_up', topicChanged: false,
           filters: {}, caseFacts: [], documentRequest: conversationState.requestedDocument || 'none' },
         diagnostics: { traceId, elapsedMs: Date.now() - startedAt, answerCalls: 0, citationRepairCalls: 0,
           webSearchCalls: 0, webSearchUsed: false, recoverySkippedReason: 'support_workflow' }
       };
       logStage('rag.support_workflow_requested', { reason: 'own_support_form' });
       return options.detailed ? result : result.reply;
-    }
+    };
+    if (ownSupportFormRequested && !exclusiveManufacturer) return supportWorkflowReply();
     const counters = { answerCalls: 0, citationRepairCalls: 0, webSearchCalls: 0 };
     let recoverySkippedReason = null;
     let rag = await measureStage('rag.retrieve', () => retrieveKnowledge({ brand, question, history, conversationState }));
+    if (outsidePlannedProductScope(brand, rag.plan)) {
+      const result = { ...outsideProductScopeReply(brand), plan: rag.plan,
+        diagnostics: { traceId, ...counters, elapsedMs: Date.now() - startedAt,
+          webSearchUsed: false, recoverySkippedReason: 'product_scope' } };
+      return options.detailed ? result : result.reply;
+    }
+    if (ownSupportFormRequested) return supportWorkflowReply(rag.plan);
     rag.plan.plannerDocumentRequest ??= normalizeDocumentRequest(rag.plan.documentRequest);
     rag.plan.documentRequest = resolveDocumentRequest(question, rag.plan, { history, conversationState });
     const answerHistory = rag.plan.topicChanged ? '' : history;
     const answerState = prepareCurrentConversationState(conversationState, question, rag.plan);
-    const serviceResolution = missingAccessoryResolution({
+    const scopeConfirmed = !exclusiveManufacturer || rag.plan.productScope === 'in_scope' ||
+      (Boolean(rag.plan.filters?.manufacturerBrand) && !isOutsideProductManufacturer(brand, rag.plan.filters.manufacturerBrand));
+    const serviceResolution = scopeConfirmed ? missingAccessoryResolution({
       question, history: answerHistory, conversationState: answerState, rag
-    });
+    }) : null;
     if (serviceResolution) {
       const diagnostics = {
         traceId, plannerSource: rag.plan.plannerSource, intent: rag.plan.intent, supportGoal: rag.plan.supportGoal,
@@ -431,6 +455,7 @@ export function createReplyPipeline({
       },
       counters
     );
+    if (!answer.validationReason) options.onProgress?.({ ...answer, plan: rag.plan });
 
     if (answer.status === 'clarify' && answer.informationNeeded === 'customer') {
       recoverySkippedReason = 'customer_detail_required';
@@ -469,6 +494,7 @@ export function createReplyPipeline({
           counters
         );
         rag = expanded;
+        if (!answer.validationReason) options.onProgress?.({ ...answer, plan: rag.plan });
       } else {
         // Keep the original source labels bound to the original validated reply.
         recoverySkippedReason = 'evidence_unchanged';
@@ -510,6 +536,7 @@ export function createReplyPipeline({
           }, counters);
           rag = expanded;
           answer = webAnswer;
+          if (!answer.validationReason) options.onProgress?.({ ...answer, plan: rag.plan });
         }
       } catch (error) {
         // A search-specific timeout/outage leaves the original useful fallback
@@ -525,7 +552,9 @@ export function createReplyPipeline({
     let reply = answer.reply;
     const retrievalFailed = rag.errors.length > 0 && !rag.hasResults;
     if (answer.status === 'insufficient' && (answer.validationReason || retrievalFailed)) {
-      reply = rag.errors.length > 0 && !rag.hasResults ? customerMessages.knowledgeUnavailable : customerMessages.evidenceGap;
+      // A storage failure must not erase an already useful, valid explanation
+      // of the remaining gap. Rejected claims still need a safe specific reply.
+      if (answer.validationReason) reply = contextualFallback(question, answerState);
       answer.pendingQuestion = null;
       // An unavailable knowledge store or broken answer contract does not by
       // itself establish an action that requires human authority.

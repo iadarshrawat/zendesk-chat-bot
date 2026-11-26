@@ -1,7 +1,7 @@
 import { CLAUDE_CONFIG } from '../../../config/claude/index.js';
 import { requestMonitoringEvaluation } from '../../../api/anthropic/messages/index.js';
 import { parseJsonObject } from '../../../common/utils/json/index.js';
-import { CUSTOMER_INTENT_INSTRUCTIONS, customerIntent, customerIntentKey } from '../../../common/monitoring/intent/index.js';
+import { CUSTOMER_INTENT_INSTRUCTIONS, customerIntent, customerIntentKey, groundCustomerIntent, compatibleIntentProducts } from '../../../common/monitoring/intent/index.js';
 import { listMonitoringIntents, createMonitoringIntent } from '../../../models/monitoring/intents/index.js';
 import { buildMonitoringEvaluationInput } from '../evaluation/index.js';
 
@@ -50,7 +50,7 @@ export async function extractCustomerIntent(context) {
     buildMonitoringEvaluationInput(context)
   );
 
-  return customerIntent(result.customer_intent);
+  return groundCustomerIntent(customerIntent(result.customer_intent), context);
 }
 
 /**
@@ -60,6 +60,8 @@ export async function extractCustomerIntent(context) {
  * @returns {Promise<string|null>} The equivalent existing ID or null when this batch has no match.
  */
 export async function matchCustomerIntent(draft, existing) {
+  existing = existing.filter(intent => compatibleIntentProducts(draft.product, intent.product));
+  if (!existing.length) return null;
   const result = await requestIntentJson(MATCH_PROMPT, { customer_intent: draft, existing_intents: existing });
   if (
     !['high', 'medium', 'low'].includes(result.confidence) ||

@@ -37,13 +37,27 @@ http.createServer(async (req, res) => {
   }
   const content = body.messages[0].content;
   const context = JSON.parse(typeof content === 'string' ? content : content.at(-1).text);
-  const scenario = /scenario:([a-z-]+)/.exec(context.customerQuestion || context.question)?.[1] || 'success';
+  const scenario = /scenario:([a-z-]+)/.exec(context.customerText || context.customerQuestion || context.question)?.[1] || 'success';
   const research = body.tools?.some(tool => tool.name === 'web_search');
   requests.push({ scenario, research, body });
   const message = (blocks, stopReason = 'end_turn') => respond(res, 200, {
     id: 'msg_simulated', type: 'message', role: 'assistant', model: body.model,
     content: blocks, stop_reason: stopReason, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 100 }
   });
+  if (typeof body.system === 'string' && body.system.startsWith('Extract customer-provided support evidence.')) {
+    if (scenario === 'evidence-rate-limit') return respond(res, 429, {type:'error',error:{type:'rate_limit_error',message:'Synthetic evidence rate limit'}});
+    const images = Array.isArray(content) ? content.filter(block => block.type === 'image') : [];
+    if (images.some(block => block.source?.type !== 'base64' || block.source?.media_type !== 'image/jpeg' || !block.source?.data)) {
+      return respond(res, 400, {type:'error',error:{type:'invalid_request_error',message:'Invalid image source'}});
+    }
+    const facts=[];
+    const fact=(field,value,source='text')=>({field,value,evidence:value,source,confidence:'high',...(source==='image'?{uploadIndex:0}:{})});
+    if (context.customerText.includes('EX100')) facts.push(fact('model','EX100'));
+    if (context.customerText.includes('does not heat')) facts.push(fact('issue','does not heat'));
+    if (images.length) facts.push(fact('purchaseDate','2026-05-10','image'),fact('retailer','Example Store','image'));
+    return message([{type:'text',text:JSON.stringify({intent:context.customerText.includes('warranty length')?'information':'claim',facts,
+      uploads:images.length?[{index:0,kind:'receipt',readable:true,summary:'Synthetic Example Store receipt for EX100 on 2026-05-10.'}]:[],unavailable:[]})}]);
+  }
   if (research) {
     const tool = body.tools[0];
     if (tool.type !== 'web_search_20250305' || tool.max_uses < 1 || body.output_config?.format) {

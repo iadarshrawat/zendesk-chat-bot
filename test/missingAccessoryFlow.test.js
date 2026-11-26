@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { registerHooks } from 'node:module';
-import { createReplyPipeline } from '../src/services/rag/replyPipeline/index.js';
-import { buildHeuristicQueryPlan } from '../src/common/rag/queryPlan/index.js';
+process.env.BOT_SUPPORT_MODE = 'live';
+const { createReplyPipeline } = await import('../src/services/rag/replyPipeline/index.js');
+const { buildHeuristicQueryPlan } = await import('../src/common/rag/queryPlan/index.js');
 import { customerMessages } from '../src/lib/message/index.js';
 
 // Run the production dispatcher, customer processor, case updates, reply pipeline,

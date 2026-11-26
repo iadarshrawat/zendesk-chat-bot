@@ -2,7 +2,7 @@ import { CLAUDE_CONFIG } from '../../../config/claude/index.js';
 import { requestMonitoringEvaluation } from '../../../api/anthropic/messages/index.js';
 import { toIsoString } from '../../../common/utils/dates/index.js';
 import { SESSION_GAP_MS, monitoringIssueType } from '../../../common/monitoring/validation/index.js';
-import { CUSTOMER_INTENT_INSTRUCTIONS, customerIntent } from '../../../common/monitoring/intent/index.js';
+import { CUSTOMER_INTENT_INSTRUCTIONS, customerIntent, groundCustomerIntent } from '../../../common/monitoring/intent/index.js';
 import { logStage, safeErrorMetadata } from '../../../common/utils/timingLogger/index.js';
 import { isEscalatedMonitoringSession, monitoringSessionId } from '../sessions/index.js';
 
@@ -15,8 +15,8 @@ function truncate(value, limit = 240) {
     .slice(0, limit);
 }
 
-const EVALUATION_PROMPT = `You review ONE monitored customer and AI bot session. This is an independent
-quality estimate, not Zendesk's official CSAT or a ticket status.
+export const EVALUATION_PROMPT = `You review ONE monitored customer and AI bot session. Measure whether the AI
+completed its support task, not the customer's mood, a physical repair, or Zendesk's official CSAT/ticket status.
 Return only one JSON object, without markdown, with exactly these fields:
 {"customer_satisfaction":"satisfied|neutral|unsatisfied","human_required":false,"follow_up_required":false,"confidence":"high|medium|low","reason":"One concise sentence.","key_issue":null,"customer_intent":null}
 Choose customer_satisfaction from satisfied, neutral, unsatisfied; confidence from high,
@@ -45,6 +45,21 @@ but omitting an optional extra detail can be satisfied; answering only one of tw
 questions is neutral. A clarification-only reply or "please wait" is neutral. "That did not work"
 with no subsequent resolution is unsatisfied. Apply the same rules to any other topic.
 Silence alone proves nothing; a substantive answer addressing the core need is the positive evidence.
+Judge the requested deliverable. For information, instructions, model-location guidance, a product
+overview/list, or warranty steps, successful delivery is sufficient. Do not require the customer to
+try the steps, select a product, upload a receipt, complete a later human review, or confirm a repair
+when those were not the requested deliverable. A useful general product list does not require a
+specific model choice. A complete explanation of warranty intake and the human review step can be
+satisfied while human_required and follow_up_required remain true. Correct stop-use guidance with
+the supported next service step can satisfy a request for what to do next; do not require an invented
+diagnosis or self-service repair. A grounded answer acknowledging a limitation can still be useful.
+Conversely, a request to actually submit a claim, obtain a particular document, check a private order,
+or connect to a human is not completed merely by explaining the process or offering a form.
+Requests for essential intake details alone remain neutral. A handoff invitation is not a transfer.
+Do not penalize the lack of an estimated wait time or private account access when neither is needed
+to answer the customer's question. Failed image access, repeated questions for already supplied
+details, generic fallback messages replacing needed help, fabricated facts, unfulfilled promises,
+and unresolved customer reports that advice failed must not be promoted to satisfied.
 Confidence reflects evidence strength: explicit confirmation is stronger than an answered
 request without feedback, but weaker confirmation or mild uncertainty must not by itself lower
 an otherwise supported satisfied score. Use confidence to express that uncertainty; do not use
@@ -114,7 +129,14 @@ export async function evaluateWithClaude(context) {
       .map(block => block.text)
       .join('\n') || '';
 
-  return parseMonitoringEvaluation(raw);
+  const evaluation = parseMonitoringEvaluation(raw);
+  try { groundCustomerIntent(evaluation.customer_intent, context); }
+  catch (error) {
+    if (error.code !== 'MONITORING_INVALID_INTENT') throw error;
+    evaluation.customer_intent = undefined;
+    logStage('monitoring.intent_draft_invalid', { reason: 'product_evidence' });
+  }
+  return evaluation;
 }
 
 /**
@@ -203,7 +225,7 @@ export async function evaluateSession(ticket, session, messages) {
   }
 
   // A short follow-up can refer to a bot answer in an earlier session.
-  if (messages.some(message => message.speaker === 'Bot')) {
+  if (messages.some(message => message.speaker === 'Bot' && message.at <= session.lastMessageAt)) {
     return evaluateWithClaude({ ticket, session, ticketMessages: messages });
   }
 

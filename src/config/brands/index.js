@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { normalizeKnowledgeKey } from '../../common/rag/normalization/index.js';
+import { PRODUCT_PORTFOLIO, PORTFOLIO_SOURCE_URL } from '../productPortfolio/index.js';
 
 function compactStrings(values) {
   const nonEmptyValues = values.map(value => String(value || '').trim()).filter(Boolean);
@@ -42,6 +43,7 @@ function buildBrand({
   widgetIds = [],
   widgetEnvName,
   instructions = '',
+  officialDomains = [],
   supportMode = DEFAULT_SUPPORT_POLICY.mode,
   followUpHours = DEFAULT_SUPPORT_POLICY.followUpHours
 }) {
@@ -50,6 +52,7 @@ function buildBrand({
     displayName,
     widgetEnvName,
     instructions,
+    officialDomains: Object.freeze(officialDomains.map(domain => domain.trim().toLowerCase())),
     supportPolicy: readSupportPolicy({ mode: supportMode, followUpHours }),
     aliases: compactStrings([key, displayName, ...aliases]),
     widgetIds: compactStrings(widgetIds)
@@ -102,7 +105,9 @@ function configuredBrands() {
       !brand.widgetIds.length ||
       !brand.widgetIds.every(id => typeof id === 'string' && id.trim()) ||
       (brand.aliases != null && (!Array.isArray(brand.aliases) || !brand.aliases.every(alias => typeof alias === 'string'))) ||
-      (brand.instructions != null && typeof brand.instructions !== 'string')
+      (brand.instructions != null && typeof brand.instructions !== 'string') ||
+      (brand.officialDomains != null && (!Array.isArray(brand.officialDomains) ||
+        !brand.officialDomains.every(domain => typeof domain === 'string' && /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/i.test(domain.trim()))))
     ) {
       throw new Error('Each configured brand requires a canonical key, displayName, widgetIds and optional aliases/instructions');
     }
@@ -126,6 +131,11 @@ export function resolveSupportBrand(value) {
   return SUPPORT_BRANDS.find(brand => brand.key === key || brand.aliases.some(alias => normalizeKnowledgeKey(alias, '') === key)) || null;
 }
 
+/** The dedicated Comfort Zone widget supports this manufacturer exclusively. */
+export function getExclusiveProductManufacturer(brand) {
+  return resolveSupportBrand(brand)?.key === 'comfort-zone' ? 'Comfort Zone' : null;
+}
+
 /**
  * Return the configured tenant's business instructions, falling back to shared context.
  * @param {string} brand - Canonical tenant key, display name or configured alias.
@@ -138,7 +148,13 @@ export function getSupportContext(brand) {
     ? 'Mr Brand is an umbrella support business covering more than ten product/manufacturer brands. There is no fixed short list of supported manufacturers. Catalog manufacturer names and example products are not an exhaustive support boundary. Handle public product questions for the requested manufacturer even when its records are absent from the local catalog; use insufficient/knowledge when evidence is missing so web research can run. Manufacturer names identify products within the Mr Brand support context and must not switch the conversation to another support tenant. Do not infer a specific commercial affiliation merely from a web result.'
     : '';
 
-  return [configuredContext, portfolioContext].filter(Boolean).join('\n\n');
+  const verifiedPortfolio = supportBrand?.key === 'mr-brand'
+    ? `The Mr Brands Brands page (${PORTFOLIO_SOURCE_URL}) lists: ${PRODUCT_PORTFOLIO.map(item => item.name).join(', ')}. Public manufacturer catalogs supplement the configured support catalog. A manufacturer_range listing establishes product identity and its explicit facts, but does not establish Mr Brands distribution, stock, parts availability, warranty eligibility or authority to service the item. Public listing sources are not manuals or SDS documents. Preserve provenance and variant applicability; research missing specifications or manuals. The portfolio list is not an exhaustive support boundary.`
+    : '';
+  const exclusiveScope = getExclusiveProductManufacturer(brand)
+    ? 'This widget supports ONLY Comfort Zone products, including its heaters, fans and air conditioners, their documents, troubleshooting, parts and warranty questions. This manufacturer restriction takes precedence over any shared umbrella-business portfolio context. Other manufacturers are outside this widget\'s product support scope even if they belong to Mr Brands. Politely explain this boundary and invite a Comfort Zone product question; do not research, recommend, troubleshoot or prepare warranty claims for another manufacturer. For mixed requests, help with the Comfort Zone portion only. Company/contact questions about Comfort Zone remain in scope. An unlisted or unclear model is not proof of another manufacturer: clarify only the essential identity or research Comfort Zone official sources, and continue known Comfort Zone cases across follow-ups and corrections.'
+    : '';
+  return [configuredContext, portfolioContext, verifiedPortfolio, exclusiveScope].filter(Boolean).join('\n\n');
 }
 
 /**

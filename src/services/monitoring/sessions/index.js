@@ -30,7 +30,7 @@ export function conversationMessageIds(events) {
  */
 function messageText(event) {
   const content = event.content || {};
-  const attachmentPlaceholder = content.media_url || event.attachments?.length ? '[attachment shared]' : '';
+  const attachmentPlaceholder = content.media_url || content.mediaUrl || event.attachments?.length ? '[attachment shared]' : '';
   const rawText = content.text || content.body || content.markdownText || content.alt_text || attachmentPlaceholder;
 
   return String(rawText)
@@ -64,6 +64,8 @@ function speakerFor(event, requesterId) {
   if (isBotAuthor) {
     return 'Bot';
   }
+
+  if (authorSubtypes.some(value => String(value).toLowerCase() === 'agent')) return 'Agent';
 
   // Our Sunshine client posts replies as author.type="business".
   if (authorType === 'business') {
@@ -197,6 +199,14 @@ export function detectMonitoringSessions(messages, idleMs) {
   };
 
   for (const message of messages) {
+    // A later email/agent reply must not retroactively escalate a quiet AI
+    // session. Unprompted messages outside that session's idle window cannot
+    // establish a new customer-led session either.
+    if (message.speaker !== 'Customer' && lastCustomerAt !== null && message.at - lastCustomerAt >= idleMs) {
+      finishCurrentSession();
+      currentMessages = [];
+      lastCustomerAt = null;
+    }
     // A new customer message after the idle window starts another assessment,
     // even if the bot posted a message between those customer messages.
     const startsNewSession = message.speaker === 'Customer' && lastCustomerAt !== null && message.at - lastCustomerAt >= idleMs;

@@ -26,6 +26,7 @@ import { customerMessages } from '../../lib/message/index.js';
 import { logStage, measureStage, safeErrorMetadata } from '../../common/utils/timingLogger/index.js';
 import { getHandoffCategories, sendHandoffForm, readHandoffForm, deliveredMessageId } from './forms/index.js';
 import { wantsHumanSupport } from './intent/index.js';
+import { hasMessageAttachment } from '../../common/messaging/attachments/index.js';
 
 export * from './forms/index.js';
 export * from './intent/index.js';
@@ -335,7 +336,7 @@ export async function handleHandoffEvent(event) {
     await submitForm(event);
     return true;
   }
-  if (!text && !explicitAcceptance) return true;
+  if (!text && !explicitAcceptance) return !hasMessageAttachment(message);
   const acceptsCurrentOffer = explicitAcceptance || acceptsAgentOffer(text) || acceptsAgentConnectionRequest(text);
   if (state?.status === 'offer_pending' && acceptsCurrentOffer) {
     if (storedOfferStage(state) === 'invitation') await sendBackendOffer(event, 'confirmation');
@@ -474,7 +475,7 @@ export async function prepareHandoffReply(event, result) {
           : state.status === 'form_pending'
             ? customerMessages.formReminder
             : customerMessages.formDeliveryUnknown;
-      const guidance = !hasClaim && (contactRecommended || result.backendWorkflow === 'missing_accessory_review')
+      const guidance = !hasClaim && (contactRecommended || ['missing_accessory_review', 'warranty_review'].includes(result.backendWorkflow))
         ? withoutTrailingAgentOffer(result.reply) : '';
       result.reply = guidance ? `${guidance}\n\n${workflowReply}` : workflowReply;
       result.pendingQuestion = null;

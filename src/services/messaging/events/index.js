@@ -14,6 +14,8 @@ import {
   isResponseTimeout
 } from '../../../common/utils/responseBudget/index.js';
 import { formatCustomerReply } from '../../../common/messaging/replyFormat/index.js';
+import { prepareCustomerInput } from '../../warranty/index.js';
+import { contextualFallback } from '../../../common/messaging/fallback/index.js';
 
 const ignoreBestEffortFailure = () => undefined;
 
@@ -38,7 +40,7 @@ export async function loadCustomerContext(event, conversationId) {
  * @param {Error} error - Original failure to inspect or handle.
  * @returns {Object} The fallback reply and existing status metadata.
  */
-function generationFallback(error) {
+export function generationFallback(error, { question = '', state = {}, partialResult = null } = {}) {
   if (error.code === 'SUPPORT_BRAND_NOT_CONFIGURED') {
     return {
       reason: 'brand_not_configured',
@@ -51,6 +53,12 @@ function generationFallback(error) {
     };
   }
 
+  if (partialResult?.reply && !partialResult.validationReason &&
+    ['answered', 'clarify', 'insufficient'].includes(partialResult.status)) {
+    return { reason: 'useful_reply_preserved', timeoutStage: error.timeoutStage,
+      result: { ...partialResult, offerAgent: partialResult.status === 'clarify' ? false : true } };
+  }
+
   if (isResponseTimeout(error)) {
     return {
       reason: 'response_deadline',
@@ -58,7 +66,7 @@ function generationFallback(error) {
       result: {
         status: 'insufficient',
         offerAgent: true,
-        reply: customerMessages.timeout
+        reply: contextualFallback(question, state, { timeout: true })
       }
     };
   }
@@ -69,7 +77,7 @@ function generationFallback(error) {
     result: {
       status: 'insufficient',
       offerAgent: true,
-      reply: customerMessages.answerUnavailable
+      reply: contextualFallback(question, state)
     }
   };
 }
@@ -90,12 +98,14 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
   }
 
   const message = event.payload.message;
-  const messageBody = message.content?.text || message.content?.markdownText;
+  let messageBody = message.content?.text || message.content?.markdownText || '';
+  let supportBrand;
   const userId = message.author?.userId || null;
   let result;
   let state;
   let timeoutStage;
   let generationFailed = false;
+  let partialResult = null;
   let typingStarted = Promise.resolve();
   let stateSave = Promise.resolve();
 
@@ -126,6 +136,7 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
 
           // Brand resolution must fail closed so one tenant never searches another tenant's data.
           const brand = measureSyncStage('brand.resolve', () => getBrandFromWidgetId(event.payload.conversation.brandId));
+          supportBrand = brand;
           typingStarted = sendTypingIndicator(conversationId, 'start', userId, {
             signal: budget.signal,
             timeoutMs: Math.min(budget.remaining(), RAG_CONFIG.conversation.typingTimeoutMs ?? 1_250)
@@ -139,14 +150,19 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
           budget.check();
           logStage('turn.history_loaded', { historyChars: history.length });
           state = previousState;
-          result = await measureStage('rag.total', () =>
+          const prepared = await prepareCustomerInput({ message, text: messageBody, history, state, brand });
+          state = prepared.state;
+          messageBody = prepared.question;
+          result = prepared.result || await measureStage('rag.total', () =>
             generateReplyWithClaude(brand, history, messageBody, {
               conversationState: state,
               handoffStatus: event._handoff?.status || 'none',
               traceId: message.id,
-              detailed: true
+              detailed: true,
+              onProgress: candidate => { partialResult = candidate; }
             })
           );
+          result.plan ||= { filters: {}, documentRequest: state.requestedDocument || 'none', turnType: 'follow_up', topicChanged: false };
           budget.check();
         },
         { signal: budget.signal, timeoutMs: budget.remaining() }
@@ -154,7 +170,7 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
     );
   } catch (error) {
     generationFailed = true;
-    const fallback = generationFallback(error);
+    const fallback = generationFallback(error, { question: messageBody, state, partialResult });
     timeoutStage = fallback.timeoutStage;
 
     logStage('turn.generation_fallback', {
@@ -168,6 +184,7 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
       timeoutStage: error.timeoutStage
     });
     result = fallback.result;
+    if (state) result.plan ||= { filters: {}, documentRequest: state.requestedDocument || 'none', turnType: 'follow_up', topicChanged: false };
   } finally {
     budget.cancel(generationFailed ? 'generation_failed' : 'generation_completed');
   }
@@ -179,7 +196,7 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
     const displayReply = measureSyncStage('turn.reply_format', () => formatCustomerReply(result.reply));
     const delivered = await sendSunshineMessage(
       conversationId,
-      { ...outgoing, text: displayReply },
+      { ...outgoing, text: displayReply, brand: supportBrand },
       {
         timeoutMs: deliveryTimeout(RAG_CONFIG.conversation.sendTimeoutMs ?? 10_000)
       }

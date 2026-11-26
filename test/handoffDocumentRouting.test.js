@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { registerHooks } from 'node:module';
+process.env.BOT_SUPPORT_MODE = 'live';
 
 // Exercise the real dispatcher and handoff state machine. Replace only external
 // I/O and the subsequent knowledge processor; no messages or database writes occur.
@@ -76,6 +77,15 @@ const { customerMessages } = await import('../src/lib/message/index.js');
 test.after(() => {
   hooks.deregister();
   delete globalThis.handoffRoutingFixture;
+});
+
+test('attachment-only customer messages reach evidence processing instead of being swallowed by handoff routing', async () => {
+  reset();
+  const event=customerEvent('');
+  event.payload.message.content={type:'image',mediaUrl:'https://media.smooch.io/synthetic-label.jpg'};
+  await processMessageEvent(event);
+  assert.equal(fixture.knowledge.length,1);
+  assert.equal(fixture.sent.length,0);
 });
 
 function reset(status) {

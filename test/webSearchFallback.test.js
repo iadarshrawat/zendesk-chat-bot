@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+process.env.BOT_OFFICIAL_LINK_DOMAINS = 'mrbrands.com,comfortzoneproducts.com,manufacturer.example.com';
 import { execFileSync } from 'node:child_process';
 import { createReplyPipeline } from '../src/services/rag/replyPipeline/index.js';
 import { createWebSearch } from '../src/services/rag/webSearch/index.js';

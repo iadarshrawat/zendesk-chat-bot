@@ -58,7 +58,25 @@ assumptions:
     verification: On 2026-11-13 the two-stage wire suite passed all three checks; the existing web-search/delivery suites passed 16 checks separately. The ordinary Node suite passed 157 tests with three HTTP suites skipped there and run explicitly. Forty-six focused handoff/missing-accessory tests cover plain suggestions, second confirmation, validated single transfer, declines, stale buttons, repeated events, delivery uncertainty and clear connection requests during classifier outages. No real customer messages, provider requests, SQL writes or deployment occurred.
     source: test/handoffOfferHttp.test.js, test/handoffDocumentRouting.test.js and test/missingAccessoryFlow.test.js
     updated_at: 2026-11-13
+  - id: warranty-receipt-and-official-link-wire
+    status: supported
+    claim: Under the synthetic scenarios, the production evidence reader sends preprocessed base64 images through the Claude SDK, preserves intake through a provider failure, and permits subsequent warranty information questions. Sunshine delivery retains essential text and sends approved official URLs as link actions while removing an unofficial URL.
+    reason: The actual SDK and Axios transports made HTTP calls to the existing local simulation. Customer photos and live customer messages were not used. Download bytes and model observations were synthetic fixtures; this does not prove OCR accuracy on real receipts.
+    verification: On 2026-11-25 all 24 explicit HTTP checks passed. The ordinary suite separately passed 179 local checks with four HTTP suites skipped there. Simulation request events include Anthropic POST /v1/messages and Sunshine POST /apps/simulation-app/conversations/conversation-simulation/messages. Unit/workflow checks cover receipt conflicts, missing evidence, attachment redirects, image resizing, official-link bypasses, preserved partial answers, monitoring temporal/model boundaries and a single validated warranty transfer. Postman status again failed with SecItemCopyMatching -50, so authenticated owner discovery was skipped.
+    source: test/customerEvidenceHttp.test.js; test/deliveryHttp.test.js; test/warrantyFlow.test.js; https://platform.claude.com/docs/en/build-with-claude/vision; https://developer.zendesk.com/documentation/conversations/messaging-platform/programmable-conversations/structured-messages/
+    updated_at: 2026-11-25
+  - id: basic-live-vision-access
+    status: supported
+    claim: The configured Claude account/model accepted a preprocessed synthetic label image and distinguished its model/manufacture date from a missing purchase date through the production evidence reader.
+    reason: A live request used a newly generated label with no customer data. The returned intake contained model EX100 and manufactureDate 07/24, with no purchaseDate and no analysis failure.
+    verification: On 2026-11-25 invoked prepareCustomerInput with synthetic bytes supplied at the download boundary and the normal Claude extraction transport. A customer-photo test was rejected by automatic approval review because sending customer images to Anthropic requires explicit permission; it was not retried or sent indirectly. Synthetic-label success does not establish real-receipt accuracy or web-search availability.
+    source: src/services/warranty/index.js; src/services/messaging/attachments/index.js; reference/ticket-audit-2026-11-25.md
+    updated_at: 2026-11-25
 fingerprints:
+  - id: warranty-and-official-links-2026-11-25
+    date: 2026-11-25
+    cli: 1.84.0
+    anthropic_sdk: 0.98.0
   - id: document-intent-2026-11-13
     date: 2026-11-13
     cli: 1.84.0

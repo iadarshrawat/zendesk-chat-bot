@@ -113,6 +113,7 @@ export function hasUnsupportedHandoffClaim(text) {
  * @returns {boolean} Whether the backend should render its own agent offer.
  */
 export function requestsAgentOffer(answer, supportNames = []) {
+  if (answer?.backendWorkflow === 'product_scope') return false;
   return answer?.offerAgent === true || hasAgentOfferQuestion(answer?.reply) ||
     recommendsSupportContact(answer?.reply) || recommendsOwnSupportContact(answer?.reply, supportNames);
 }

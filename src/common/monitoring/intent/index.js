@@ -47,6 +47,29 @@ export function customerIntent(value) {
   };
 }
 
+function modelReferences(value) {
+  return [...String(value || '').matchAll(/\b[a-z]{1,8}\d[a-z0-9]*(?:[-_][a-z0-9]+)*\b/gi)]
+    .map(match => match[0].toLowerCase().replace(/[^a-z0-9]/g, ''));
+}
+
+/** Do not persist a guessed model or merge two different known models into one intent. */
+export function compatibleIntentProducts(left, right) {
+  if (!left || !right) return !left && !right;
+  const a = modelReferences(left).sort();
+  const b = modelReferences(right).sort();
+  return a.length || b.length ? JSON.stringify(a) === JSON.stringify(b) : true;
+}
+
+export function groundCustomerIntent(intent, { session, ticketMessages }) {
+  if (!intent?.product) return intent;
+  const customerModels = new Set(ticketMessages.filter(message => message.speaker === 'Customer' && message.at <= session.lastMessageAt)
+    .flatMap(message => modelReferences(message.text)));
+  if (modelReferences(intent.product).some(model => !customerModels.has(model))) {
+    throw Object.assign(new TypeError('Intent model does not occur in customer evidence'), { code: 'MONITORING_INVALID_INTENT', field: 'product_evidence' });
+  }
+  return intent;
+}
+
 /**
  * Validate a persisted intent identifier before binding it to a session.
  * @param {string|null|undefined} value - Canonical SHA-256 intent ID.

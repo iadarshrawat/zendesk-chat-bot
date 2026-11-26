@@ -1,4 +1,5 @@
 import { normalizeDocumentRequest } from '../../rag/documentRequest/index.js';
+import { normalizeWarranty } from '../warranty/index.js';
 
 const DEFAULT_TEXT_LIMIT = 1_200;
 const COMPARISON_TEXT_LIMIT = 20_000;
@@ -56,6 +57,7 @@ export function normalizeConversationState(value = {}) {
     productReference: cleanText(state.productReference, 200),
     pendingQuestion: cleanText(state.pendingQuestion, 800),
     requestedDocument: normalizeDocumentRequest(state.requestedDocument),
+    warranty: normalizeWarranty(state.warranty),
     facts: facts
       .filter(fact => fact && typeof fact.key === 'string' && typeof fact.value === 'string' && typeof fact.evidence === 'string')
       .slice(-MAX_FACTS)
@@ -80,9 +82,12 @@ export function normalizeConversationState(value = {}) {
  * @returns {Object} The next normalized conversation state.
  */
 export function updateConversationState(previous, question, plan = {}, answer = {}, messageId = null) {
+  if (answer.backendWorkflow === 'product_scope') return normalizeConversationState(previous);
   const correction = plan.turnType === 'correction' && Boolean(previous?.activeRequest);
   const topicChanged = plan.topicChanged === true && !correction;
-  let state = normalizeConversationState(topicChanged ? {} : previous);
+  // An unrelated product question resets retrieval context, but must not erase
+  // receipt evidence already collected for a separate pending human review.
+  let state = normalizeConversationState(topicChanged ? { warranty: previous?.warranty } : previous);
   const productReference = cleanText(plan.filters?.productName, 200);
   // A correction must be in the current customer's words, not a model's guess
   // or a stale value copied from older case facts.
