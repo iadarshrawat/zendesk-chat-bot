@@ -13,7 +13,9 @@ import {
   confirmsAgentRequest,
   needsFormHelp,
   asksHandoffStatus,
+  asksTransferConfirmation,
   hasUnsupportedHandoffClaim,
+  withoutUnsupportedHandoffClaims,
   requestsAgentOffer,
   recommendsSupportContact,
   withoutTrailingAgentOffer,
@@ -75,6 +77,14 @@ function handoffOffer(event, offerStage = 'invitation') {
 /** Older pending offers already displayed buttons; unknown new stages fail closed. */
 function storedOfferStage(state) {
   return state?.data.offerStage == null || state.data.offerStage === 'confirmation' ? 'confirmation' : 'invitation';
+}
+
+function pendingHandoffReply(state) {
+  if (state?.status === 'form_pending') return customerMessages.formReminder;
+  if (state?.status === 'form_sending') return customerMessages.formDeliveryUnknown;
+  if (state?.status === 'failed') return state.data.formData ? customerMessages.handoffFailed : customerMessages.formDeliveryUnknown;
+  if (['form_submitted', 'transferring', 'transfer_unknown'].includes(state?.status)) return customerMessages.handoffUnknown;
+  return null;
 }
 
 function eventId(event) {
@@ -168,7 +178,7 @@ function handoffMetadata(data, supportMode) {
     'dataCapture.systemField.requester.email': data.email,
     'dataCapture.systemField.requester.name': data.name
   };
-  if (/^\d+$/.test(data.category_id || '')) metadata['dataCapture.systemField.groupId'] = data.category_id;
+  if (/^\d+$/.test(data.category_id || '')) metadata['dataCapture.systemField.group_id'] = data.category_id;
   return metadata;
 }
 
@@ -251,9 +261,14 @@ async function transferToAgent(event) {
     }
   });
   try {
-    await measureStage('sunshine.pass_control', () =>
+    const response = await measureStage('sunshine.pass_control', () =>
       passConversationControl(createSunshineClient(), state.conversationId, handoffMetadata(formData, supportPolicy.mode))
     );
+    // Switchboard documents 200 as confirmation of the target integration.
+    // Any other acknowledgement needs the same ownership check as a timeout.
+    if (response?.status !== 200) {
+      throw Object.assign(new Error('Unexpected switchboard transfer response'), { code: 'SUNSHINE_TRANSFER_UNCONFIRMED' });
+    }
   } catch (error) {
     const definitelyRejected = error.response?.status >= 400 && error.response.status < 500 && error.response.status !== 408;
     await transition(event, { status: definitelyRejected ? 'failed' : 'transfer_unknown' });
@@ -321,6 +336,15 @@ export async function handleHandoffEvent(event) {
   const shortProductAnswer = acceptsAgentOffer(text) || /^(?:no(?: thanks| thank you)?|nahi|nahin|नहीं)[.!\s]*$/i.test(text.trim());
   const cancellationButton = cancelsAgentRequest('', message.content?.payload) || text === customerMessages.confirmationButtons[1];
   const offerPending = ['offer_pending', 'offer_sending'].includes(state?.status);
+  if (state?.status !== 'form_submitted' && message.content?.type !== 'formResponse' && asksTransferConfirmation(text)) {
+    const statusReply = pendingHandoffReply(state);
+    if (statusReply) {
+      await sendHandoffMessage(event, statusReply);
+    } else {
+      await sendBackendOffer(event, offerPending ? storedOfferStage(state) : 'invitation', customerMessages.handoffNotConfirmed);
+    }
+    return true;
+  }
   if (!offerPending && state?.data.productQuestionPending && shortProductAnswer && !explicitAcceptance && !cancellationButton) return false;
   if (cancelsAgentRequest(text, message.content?.payload) && state && state.status !== 'cancelled') {
     await transition(event, { status: 'cancelled', data: { lastEventId: eventId(event) }, formMessageId: null, offerMessageId: null });
@@ -428,11 +452,15 @@ async function prepareOffer(event, offerStage = 'invitation') {
 /**
  * Recover an offer whose earlier delivery could not be confirmed.
  * @param {Object} event - Current customer event.
+ * @param {string} offerStage - Current invitation or confirmation stage.
+ * @param {string} statusReply - Optional status from the saved workflow.
  * @returns {Promise<void>} Sends a fresh explicit offer without starting intake on an ambiguous Yes.
  */
-async function sendBackendOffer(event, offerStage = 'invitation') {
+async function sendBackendOffer(event, offerStage = 'invitation', statusReply = '') {
   await prepareOffer(event, offerStage);
-  const response = await sendSunshineMessage(event.payload.conversation.id, handoffOffer(event, offerStage), {
+  const offer = handoffOffer(event, offerStage);
+  if (statusReply) offer.text = statusReply + '\n\n' + offer.text;
+  const response = await sendSunshineMessage(event.payload.conversation.id, offer, {
     brandId: event.payload.conversation.brandId
   });
   await confirmHandoffReply(event, response);
@@ -457,6 +485,15 @@ export async function prepareHandoffReply(event, result) {
     result.offerAgent = !clarification.pendingQuestion;
   }
   const hasClaim = hasUnsupportedHandoffClaim(result.reply);
+  if (hasClaim) {
+    result.reply = withoutUnsupportedHandoffClaims(result.reply);
+    if (!result.reply) {
+      result.status = 'conversation';
+      result.informationNeeded = 'none';
+      result.sourceLabels = [];
+    }
+    logStage('handoff.unsupported_confirmation_removed');
+  }
   const contactRecommended = recommendsSupportContact(result.reply) || recommendsOwnSupportContact(result.reply, supportNames);
   // Resolve the customer's missing detail before appending a competing handoff question.
   let offer = hasClaim || (result.status !== 'clarify' && requestsAgentOffer(result, supportNames));
@@ -469,17 +506,12 @@ export async function prepareHandoffReply(event, result) {
     result.pendingQuestion = null;
     offer = true;
   }
-  if (state && ['form_pending', 'form_sending', 'failed'].includes(state.status)) {
+  const statusReply = pendingHandoffReply(state);
+  if (statusReply) {
     if (offer) {
-      const workflowReply =
-        state.status === 'failed' && state.data.formData
-          ? customerMessages.handoffFailed
-          : state.status === 'form_pending'
-            ? customerMessages.formReminder
-            : customerMessages.formDeliveryUnknown;
-      const guidance = !hasClaim && (contactRecommended || ['missing_accessory_review', 'warranty_review'].includes(result.backendWorkflow))
+      const guidance = (hasClaim || contactRecommended || ['missing_accessory_review', 'warranty_review'].includes(result.backendWorkflow))
         ? withoutTrailingAgentOffer(result.reply) : '';
-      result.reply = guidance ? `${guidance}\n\n${workflowReply}` : workflowReply;
+      result.reply = guidance ? `${guidance}\n\n${statusReply}` : statusReply;
       result.pendingQuestion = null;
     }
     event._productQuestionPending = Boolean(result.pendingQuestion) || /[?？]\s*$/.test(result.reply);
@@ -490,8 +522,8 @@ export async function prepareHandoffReply(event, result) {
     const offerMessage = handoffOffer(event);
     // Keep grounded guidance/contact details and append a plain invitation.
     // Customer agreement triggers a separate confirmation message with buttons.
-    const guidance = hasClaim ? '' : withoutTrailingAgentOffer(result.reply);
-    result.reply = guidance ? `${guidance}\n\n${offerMessage.text}` : offerMessage.text;
+    const guidance = withoutTrailingAgentOffer(result.reply);
+    result.reply = [guidance, hasClaim ? customerMessages.handoffNotConfirmed : '', offerMessage.text].filter(Boolean).join('\n\n');
     result.pendingQuestion = null;
     return { text: result.reply };
   }

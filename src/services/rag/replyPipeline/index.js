@@ -45,12 +45,20 @@ Be concise while preserving the requested scope, every necessary step, prerequis
 `;
 
 const STATUSES = new Set(['answered', 'clarify', 'insufficient', 'out_of_scope', 'conversation']);
+const SPEED_COUNT_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+const DOCUMENT_LINK_TYPES = {
+  manual: 'instruction_manual',
+  safety_data_sheet: 'safety_data_sheet',
+  specification_sheet: 'specification_sheet',
+  product_page: 'product_page'
+};
 const CITATION_FAILURES = new Set(['unknown_source_labels', 'missing_source_labels']);
 const CONTRACT_FAILURES = new Set([
   ...CITATION_FAILURES,
   'invalid_or_truncated_json',
   'citation_repair_unverified',
-  'citation_repair_failed'
+  'citation_repair_failed',
+  'answer_audit_unavailable'
 ]);
 
 function labelDiagnostics(labels) {
@@ -108,6 +116,38 @@ function pendingQuestionFrom(answer) {
   }
 
   return answer.status === 'clarify' ? answer.reply.trim().slice(0, 800) : null;
+}
+
+function containsRetrievedUrl(rag, url) {
+  // Retrieval renders stored document URLs and verified public citations in
+  // the evidence. Match the complete URL rather than a prefix of another link.
+  const urls = String(rag.context || '').match(/https:\/\/[^\s<>"'\x60]+/gi) || [];
+  return urls.some(value => value.replace(/[),.;!?\]]+$/, '') === url);
+}
+
+function isApplicableDocumentLink(rag, url, request) {
+  if (!containsRetrievedUrl(rag, url)) return false;
+  const type = DOCUMENT_LINK_TYPES[request];
+  if (!type || rag.webSearchUsed || rag.productIdentity?.status !== 'resolved') return true;
+  const known = rag.productIdentity.products?.[0]?.documentLinks;
+  if (!Array.isArray(known)) return true;
+  const matches = known.filter(link => link?.url === url || link?.articleUrl === url)
+    .map(link => link.type || link.documentType).filter(Boolean);
+  // A catalog article can host the exact document as an attachment.
+  return !matches.length || matches.includes(type);
+}
+
+function contradictsSpeedCount(reply, { question, rag }) {
+  if (!/\bhow many\s+(?:fan\s+)?speed(?:s|\s+(?:settings|options|levels))\b/i.test(question) ||
+    rag.productIdentity?.status !== 'resolved' || rag.productIdentity.products?.length !== 1) return false;
+  const stored = rag.productIdentity.products[0].specifications?.speedCount;
+  if (!Number.isInteger(stored) || stored < 1) return false;
+  // Check a direct affirmative count only. Comparisons, conditional wording
+  // and other specifications are still evaluated by the evidence auditor.
+  const assertion = /\b(?:has|offers|features|provides)\s+(?:exactly\s+)?(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:fan\s+)?speed(?:s|\s+(?:settings|options|levels))\b/i.exec(reply);
+  if (!assertion) return false;
+  const claimed = /^\d+$/.test(assertion[1]) ? Number(assertion[1]) : SPEED_COUNT_WORDS.indexOf(assertion[1].toLowerCase());
+  return claimed !== stored;
 }
 
 /**
@@ -169,24 +209,30 @@ function parseAnswer(response, rag, context = {}) {
     ? retainedGuidance ? `${retainedGuidance}\n\n${customerMessages.documentUnavailable}` : customerMessages.documentUnavailable
     : retainedGuidance;
   const officialReply = customerLinkMessage(publicReply, context.brand);
-  const unofficialDocument = status === 'answered' && normalizeDocumentRequest(rag.plan.documentRequest) !== 'none' &&
-    /https?:\/\//i.test(publicReply) && !officialReply.links.length;
+  const requestedDocument = normalizeDocumentRequest(rag.plan.documentRequest);
+  const missingDocumentLink = normalizedAnswer.status === 'answered' && requestedDocument !== 'none' &&
+    !officialReply.links.some(link => isApplicableDocumentLink(rag, link.uri, requestedDocument));
 
   return {
-    status: unofficialDocument ? 'insufficient' : status,
+    status: missingDocumentLink ? 'insufficient' : status,
     rawStatus: answer.status,
-    validationReason: reason,
+    validationReason: missingDocumentLink ? null : reason,
     pendingQuestion,
-    informationNeeded: unofficialDocument ? 'knowledge' : informationNeeded,
+    informationNeeded: missingDocumentLink ? 'knowledge' : informationNeeded,
     controlNormalized,
-    documentLookup: documentLookup || (unofficialDocument && !rag.webSearchUsed),
-    offerAgent: !documentLookup && status !== 'clarify' &&
+    documentLookup: documentLookup || (missingDocumentLink && !rag.webSearchUsed),
+    missingDocumentLink,
+    requestedDocument,
+    deliveredLinks: missingDocumentLink ? [] : officialReply.links,
+    offerAgent: !missingDocumentLink && !documentLookup && status !== 'clarify' &&
       !(status === 'out_of_scope' && getExclusiveProductManufacturer(context.brand)) && normalizedAnswer.offerAgent === true,
     ...(status === 'out_of_scope' && getExclusiveProductManufacturer(context.brand) ? { backendWorkflow: 'product_scope' } : {}),
     // Document lookup controls recovery; it must not discard useful guidance.
     // Replace only a spurious clarification loop about an already-known document.
-    reply: unofficialDocument ? 'I could not verify an official website link for the requested document.' : officialReply.text,
-    sourceLabels: labels.accepted,
+    reply: missingDocumentLink ? contextualFallback(context.question, {
+      ...context.conversationState, requestedDocument
+    }) : officialReply.text,
+    sourceLabels: missingDocumentLink ? [] : labels.accepted,
     citationDiagnostics: labelDiagnostics(labels)
   };
 }
@@ -206,7 +252,10 @@ function parseCitationRepair(response, rag) {
   const labels = resolveEvidenceLabels(audit.sourceLabels, rag);
 
   return {
-    verified: audit.verified === true && rag.hasResults && labels.accepted.length > 0 && labels.rejected.length === 0,
+    verified: audit.verified === true && audit.reason === 'verified' &&
+      rag.hasResults && labels.accepted.length > 0 && labels.rejected.length === 0,
+    claimFree: audit.verified === true && audit.reason === 'no_factual_claims' &&
+      Array.isArray(audit.sourceLabels) && audit.sourceLabels.length === 0,
     evidenceGap:
       audit.verified === false &&
       typeof audit.reason === 'string' &&
@@ -228,9 +277,45 @@ export function createReplyPipeline({
   recoverKnowledge,
   generateAnswer,
   repairCitations,
+  auditAnswer,
   searchWeb,
   logger = console
 }) {
+  async function verifyReply(answer, args, counters) {
+    if (answer.missingDocumentLink || typeof auditAnswer !== 'function') return answer;
+    counters.answerAuditCalls += 1;
+    try {
+      const response = await measureStage('rag.answer_audit', () => auditAnswer({ ...args, previousAnswer: answer }));
+      const audit = parseCitationRepair(response, args.rag);
+      if (audit.verified) {
+        return { ...answer, sourceLabels: audit.sourceLabels, citationDiagnostics: audit.citationDiagnostics };
+      }
+      if (audit.claimFree && answer.status !== 'answered') return { ...answer, sourceLabels: [] };
+      logStage('rag.answer_audit_rejected', { reason: audit.evidenceGap ? 'insufficient_evidence' : 'unverified' });
+    } catch (error) {
+      checkResponseBudget();
+      logStage('rag.answer_audit_failed', { reason: 'audit_unavailable' });
+      // Unavailable verification is not permission to send the generated claims.
+      return unverifiedReply(answer, args, 'answer_audit_unavailable');
+    }
+    return unverifiedReply(answer, args, null);
+  }
+
+  function unverifiedReply(answer, args, validationReason) {
+    return {
+      ...answer,
+      status: 'insufficient',
+      validationReason,
+      documentLookup: answer.requestedDocument !== 'none' && !args.rag.webSearchUsed,
+      informationNeeded: 'knowledge',
+      reply: contextualFallback(args.question, { ...args.conversationState, requestedDocument: answer.requestedDocument }),
+      deliveredLinks: [],
+      sourceLabels: [],
+      pendingQuestion: null,
+      offerAgent: false
+    };
+  }
+
   /**
    * Generate and validate an answer with the bounded format and citation repair attempts.
    * @param {Object} args - Brand, question, history, retrieval, and current case state.
@@ -286,9 +371,12 @@ export function createReplyPipeline({
           })
         );
 
-        if (!answer.validationReason || attempt > 0) {
-          return answer;
+        if (contradictsSpeedCount(answer.reply, args)) {
+          logStage('rag.answer_audit_rejected', { reason: 'conflicting_speed_count' });
+          return unverifiedReply(answer, args, null);
         }
+        if (!answer.validationReason) return await verifyReply(answer, args, counters);
+        if (attempt > 0) return answer;
 
         if (CITATION_FAILURES.has(answer.validationReason) && typeof repairCitations === 'function') {
           // Audit the original claims against ALL original evidence; never
@@ -409,7 +497,7 @@ export function createReplyPipeline({
       return options.detailed ? result : result.reply;
     };
     if (ownSupportFormRequested && !exclusiveManufacturer) return supportWorkflowReply();
-    const counters = { answerCalls: 0, citationRepairCalls: 0, webSearchCalls: 0 };
+    const counters = { answerCalls: 0, answerAuditCalls: 0, citationRepairCalls: 0, webSearchCalls: 0 };
     let recoverySkippedReason = null;
     let rag = await measureStage('rag.retrieve', () => retrieveKnowledge({ brand, question, history, conversationState }));
     if (outsidePlannedProductScope(brand, rag.plan)) {

@@ -19,6 +19,87 @@ function response(overrides = {}) {
   }) }] };
 }
 const logger = { log() {}, warn() {} };
+const auditResponse = (verified, reason, sourceLabels = []) => ({
+  stop_reason: 'end_turn',
+  content: [{ type: 'text', text: JSON.stringify({ verified, reason, sourceLabels }) }]
+});
+
+test('a real citation label cannot certify a fact contradicted by its source', async () => {
+  const audits = [];
+  const pipeline = createReplyPipeline({
+    retrieveKnowledge: async () => rag({ context: 'The single linked fan has three speeds.' }),
+    recoverKnowledge: async prior => ({ ...prior, recoveryAttempted: true }),
+    generateAnswer: async ({ rag: evidence }) => response({ status: 'answered',
+      reply: evidence.webSearchUsed ? 'The fan has three speeds.' : 'The fan has seven speeds.',
+      informationNeeded: 'none', sourceLabels: ['PRODUCT 1'] }),
+    async auditAnswer({ previousAnswer, rag: evidence }) {
+      audits.push(previousAnswer.reply);
+      assert.match(evidence.context, /three speeds/);
+      return previousAnswer.reply.includes('seven')
+        ? auditResponse(false, 'insufficient_evidence')
+        : auditResponse(true, 'verified', ['PRODUCT 1']);
+    },
+    searchWeb: async ({ rag: prior }) => ({ ...prior, webSearchUsed: true }), logger
+  });
+  const result = await pipeline('Mr Brand', '', 'How many speeds does model EX100 have?', { detailed: true });
+  assert.deepEqual(audits, ['The fan has seven speeds.', 'The fan has three speeds.']);
+  assert.equal(result.status, 'answered');
+  assert.equal(result.reply, 'The fan has three speeds.');
+  assert.equal(result.diagnostics.answerAuditCalls, 2);
+});
+
+test('an explicit incorrect speed count for a resolved model fails the structured check', async () => {
+  const product = { productId: 'EX100', specifications: { speedCount: 3 } };
+  let audits = 0;
+  const pipeline = createReplyPipeline({
+    retrieveKnowledge: async () => rag({ productIdentity: { status: 'resolved', products: [product] },
+      products: [product], context: 'EX100 has three speed settings.' }),
+    recoverKnowledge: async prior => ({ ...prior, recoveryAttempted: true }),
+    generateAnswer: async () => response({ status: 'answered', reply: 'It has 7 speed settings.', sourceLabels: ['PRODUCT 1'] }),
+    auditAnswer: async () => { audits++; return auditResponse(true, 'verified', ['PRODUCT 1']); }, logger
+  });
+  const result = await pipeline('Mr Brand', '', 'How many speed settings does EX100 have?', { detailed: true });
+  assert.equal(result.status, 'insufficient');
+  assert.doesNotMatch(result.reply, /7 speed/);
+  assert.deepEqual(result.sourceLabels, []);
+  assert.equal(audits, 0);
+});
+
+test('conversation and clarification statuses still audit factual claims while a plain greeting passes', async () => {
+  for (const status of ['conversation', 'clarify']) {
+    for (const claimFree of [false, true]) {
+      const cleanText = status === 'clarify' ? 'Which product model do you have?' : 'Hello! How can I help?';
+      let audited;
+      const pipeline = createReplyPipeline({
+        retrieveKnowledge: async () => rag({ context: '', sources: [], hasResults: false, recoveryAttempted: true }),
+        generateAnswer: async () => response({ status, reply: claimFree ? cleanText : `Our warranty covers all repairs for five years. ${cleanText}` }),
+        async auditAnswer({ previousAnswer }) {
+          audited = previousAnswer;
+          return claimFree ? auditResponse(true, 'no_factual_claims') : auditResponse(false, 'insufficient_evidence');
+        }, logger
+      });
+      const result = await pipeline('Mr Brand', '', 'I need some help.', { detailed: true });
+      assert.equal(audited.status, status);
+      assert.equal(result.status, claimFree ? status : 'insufficient');
+      assert.doesNotMatch(result.reply, /five years/);
+    }
+  }
+});
+
+test('a verification timeout withholds generated claims without triggering repeated provider calls', async () => {
+  const pipeline = createReplyPipeline({
+    retrieveKnowledge: async () => rag(),
+    recoverKnowledge: async () => { throw new Error('Recovery would not fix an audit outage'); },
+    searchWeb: async () => { throw new Error('Search would not fix an audit outage'); },
+    generateAnswer: async () => response({ status: 'answered', reply: 'Unsupported warranty claim.', sourceLabels: ['PRODUCT 1'] }),
+    auditAnswer: async () => { throw new Error('Synthetic verifier timeout'); }, logger
+  });
+  const result = await pipeline('Mr Brand', '', 'Is this covered?', { detailed: true });
+  assert.equal(result.status, 'insufficient');
+  assert.equal(result.validationReason, 'answer_audit_unavailable');
+  assert.equal(result.diagnostics.answerAuditCalls, 1);
+  assert.doesNotMatch(result.reply, /Unsupported warranty claim/);
+});
 
 for (const failAfterRecovery of [false, true]) {
   test(`inconsistent knowledge-gap metadata reaches web fallback ${failAfterRecovery ? 'after recovery' : 'on the first answer'}`, async () => {

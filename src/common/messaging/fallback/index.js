@@ -4,6 +4,9 @@ export function contextualFallback(question = '', state = {}, { timeout = false 
   const text = String(question);
   const subject = /\b(?:manual|instructions? pdf)\b/i.test(text) || state.requestedDocument === 'manual' ? 'the requested instruction manual'
     : /\b(?:sds|safety data sheet)\b/i.test(text) || state.requestedDocument === 'safety_data_sheet' ? 'the requested safety data sheet'
+    : state.requestedDocument === 'specification_sheet' ? 'the requested specification sheet'
+    : state.requestedDocument === 'product_page' ? 'the requested official product page'
+    : state.requestedDocument === 'document' ? 'a verified link for the requested resource'
     : /\b(?:warr?anty|warrenty|waranty|receipt|claim)\b/i.test(text) || state.warranty?.status === 'collecting' ? 'the warranty information needed for the next step'
     : /\b(?:order|shipping|delivery|tracking)\b/i.test(text) ? 'the order or delivery information needed for your request'
     : 'the product information needed to answer your question';

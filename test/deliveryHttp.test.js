@@ -44,7 +44,6 @@ test('production delivery over Axios HTTP with delayed acknowledgements', { skip
   const { processCustomerMessage } = await import('../src/services/messaging/events/index.js');
   const { sendSunshineMessage } = await import('../src/services/messaging/messages/index.js');
   const { RAG_CONFIG } = await import('../src/config/rag/index.js');
-  const { createInMemoryInbox } = await import('../src/models/inbox/index.js');
   t.after(() => { hooks.deregister(); delete globalThis.deliveryHttpFixture; });
   async function reset(scenario) {
     await fetch(`${baseUrl}/__reset`, { method: 'POST' });
@@ -71,38 +70,31 @@ test('production delivery over Axios HTTP with delayed acknowledgements', { skip
     assert.equal(fixture.confirmations, 1);
     assert.equal(fixture.stateSaves, 1);
   });
-  await t.test('an accepted POST with a lost acknowledgement is quarantined without a second send', async () => {
+  await t.test('an accepted POST with a lost acknowledgement is classified as uncertain delivery', async () => {
     await reset('ambiguous-timeout');
     const previous = RAG_CONFIG.conversation.sendTimeoutMs;
     RAG_CONFIG.conversation.sendTimeoutMs = 100;
-    const inbox = createInMemoryInbox();
-    await inbox.enqueueEvents([event()], 'simulation-app');
-    const job = await inbox.claimNext('worker');
     try {
-      let failure;
-      try { await processCustomerMessage(job.payload, 'conversation-simulation', null); }
-      catch (error) { failure = error; }
-      assert.equal(failure?.code, 'SUNSHINE_SEND_TIMEOUT');
-      assert.equal(failure?.timeoutStage, 'sunshine.message_send');
-      assert.equal(failure?.deliveryUncertain, true);
-      assert.equal(await inbox.finishJob(job, 'worker', failure), 'delivery_uncertain');
-      assert.equal(await inbox.claimNext('worker'), null);
+      await assert.rejects(processCustomerMessage(event(), 'conversation-simulation', null), {
+        code: 'SUNSHINE_SEND_TIMEOUT', timeoutStage: 'sunshine.message_send', deliveryUncertain: true
+      });
       assert.equal((await accepted()).length, 1);
       assert.equal(fixture.stateSaves, 0);
     } finally { RAG_CONFIG.conversation.sendTimeoutMs = previous; }
   });
-  await t.test('a state-confirmation failure after successful delivery also prevents replay', async () => {
+  await t.test('a state-confirmation failure after successful delivery preserves the delivery uncertainty flag', async () => {
     await reset('confirmation-failure');
-    const inbox = createInMemoryInbox();
-    await inbox.enqueueEvents([event()], 'simulation-app');
-    const job = await inbox.claimNext('worker');
-    let failure;
-    try { await processCustomerMessage(job.payload, 'conversation-simulation', null); }
-    catch (error) { failure = error; }
-    assert.equal(failure?.deliveryUncertain, true);
+    await assert.rejects(processCustomerMessage(event(), 'conversation-simulation', null), { deliveryUncertain: true });
     assert.equal((await accepted()).length, 1);
-    assert.equal(await inbox.finishJob(job, 'worker', failure), 'delivery_uncertain');
-    assert.equal(await inbox.claimNext('worker'), null);
+  });
+
+  await t.test('an explicit HTTP 408 is uncertain while rate limiting is retryable', async () => {
+    for (const [scenario, status, deliveryUncertain] of [['request-timeout', 408, true], ['rate-limited', 429, false]]) {
+      await reset(scenario);
+      await assert.rejects(sendSunshineMessage('conversation-simulation', 'Synthetic reply'), error =>
+        error.response?.status === status && error.deliveryUncertain === deliveryUncertain);
+      assert.equal((await accepted()).length, 0);
+    }
   });
   await t.test('an exhausted send deadline before POST is not reported as uncertain delivery', async () => {
     await reset('success');

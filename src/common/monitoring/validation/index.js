@@ -114,7 +114,14 @@ export function monitoringRecord(record) {
   const messageAt = date(record.last_message_at, 'last_message_at');
   const dueAt = date(record.evaluation_due_at, 'evaluation_due_at');
   const evaluatedAt = date(record.evaluated_at, 'evaluated_at');
-  if (customerAt < startedAt || messageAt < customerAt || dueAt < customerAt || evaluatedAt < dueAt) {
+  // A handoff closes monitoring immediately. Retain the original idle deadline
+  // so historical intent backfills can still reconstruct the session's gap.
+  const terminalEscalation = record.csat_score === 'escalated' && record.monitoring_status === 'escalated';
+  const separateHandoff = terminalEscalation && /^handoff:[a-f0-9]{64}$/.test(firstMessageId);
+  if ((!separateHandoff && customerAt < startedAt) ||
+    (separateHandoff && (customerAt > startedAt || +messageAt !== +startedAt || evaluatedAt < startedAt)) ||
+    messageAt < customerAt || dueAt < startedAt || dueAt < customerAt || evaluatedAt < customerAt ||
+    (!terminalEscalation && evaluatedAt < dueAt)) {
     throw new TypeError('Invalid monitoring session timeline');
   }
   const intentId = customerIntentId(record.intent_id);

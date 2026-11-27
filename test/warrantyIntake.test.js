@@ -102,3 +102,39 @@ test('an unrelated product topic cannot overwrite or erase an already collected 
   assert.equal(next.warranty.uploads[0].name,'receipt.png');
   assert.equal(next.productReference,'OTHER200');
 });
+
+test('readable legacy receipt persists after a failed replay and more photos than the history limit', () => {
+  const receipt = {messageId:'old-receipt',name:'receipt.png',kind:'receipt',readable:true,summary:'Example Store purchase'};
+  let state = normalizeWarranty({status:'ready_for_review',details:{
+    model:{value:'EX100',source:'text'},issue:{value:'does not heat',source:'text'},
+    purchaseDate:{value:'2026-05-10',source:'image'},retailer:{value:'Example Store',source:'image'}
+  },uploads:[receipt]});
+  state = mergeWarrantyEvidence(state,{intent:'claim'},{
+    text:'',messageId:'old-receipt',files:[{index:0,name:'receipt.png',failure:'ATTACHMENT_UNAVAILABLE'}]
+  });
+  for(let i=0;i<17;i++){
+    state=mergeWarrantyEvidence(state,{intent:'claim',uploads:[{index:0,kind:'damage',readable:true,summary:'Visible casing'}]},
+      {text:'',messageId:`photo-${i}`,files:[{index:0,name:'photo.png'}]});
+    state=normalizeConversationState(JSON.parse(JSON.stringify({warranty:state}))).warranty;
+  }
+  assert.equal(state.uploads.length,12);
+  assert.equal(state.uploads[0].messageId,'old-receipt');
+  assert.equal(state.uploads.at(-1).messageId,'photo-16');
+  const prepared=warrantyIntakeReply(state);
+  assert.equal(prepared.state.status,'ready_for_review');
+  assert.match(prepared.result.reply,/received for human verification/);
+  assert.doesNotMatch(prepared.result.reply,/Please upload/);
+});
+
+test('same-name files keep separate upload identities and an explicitly new claim clears old proof', async () => {
+  const original=mergeWarrantyEvidence({},{
+    intent:'claim',uploads:[{index:0,kind:'receipt',readable:true},{index:1,kind:'label',readable:true}]
+  },{text:'',messageId:'two-files',files:[{index:0,name:'photo.png'},{index:1,name:'photo.png'}]});
+  assert.deepEqual(original.uploads.map(file=>[file.uploadIndex,file.kind]),[[0,'receipt'],[1,'label']]);
+  const text='Start a different warranty claim for NEW200.';
+  const next=await prepareCustomerInput({message:msg('new-case',text),text,state:{warranty:original}},
+    {extract:async()=>({intent:'claim',newClaim:true,facts:[fact('model','NEW200')],uploads:[]})});
+  assert.equal(next.state.warranty.details.model.value,'NEW200');
+  assert.deepEqual(next.state.warranty.uploads,[]);
+  assert.doesNotMatch(next.result.reply,/received for human verification/);
+});

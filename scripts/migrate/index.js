@@ -6,6 +6,7 @@ import {
   applyIntentSchema,
   applyHandoffSchema,
   applyHandoffTransferSchema,
+  applyMessagingSchema,
   databaseTarget,
   initializeCoreSchema
 } from '../../src/models/schema/index.js';
@@ -30,7 +31,8 @@ try {
   await applyIntentSchema(pool, process.env.DB_SCHEMA);
   await applyHandoffSchema(pool, process.env.DB_SCHEMA);
   await applyHandoffTransferSchema(pool, process.env.DB_SCHEMA);
-  console.log(`SQL Server migration complete for ${target}, including customer intents and durable conversation handoffs`);
+  await applyMessagingSchema(pool, process.env.DB_SCHEMA);
+  console.log(`SQL Server migration complete for ${target}, including the durable webhook inbox and link delivery evidence`);
 } catch (error) {
   console.error('SQL Server migration failed', safeErrorMetadata(error));
   process.exitCode = 1;

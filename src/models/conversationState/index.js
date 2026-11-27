@@ -51,7 +51,7 @@ function canContinueWithoutSavedState(error, budget) {
  * @param {Object} options - Options: db, now.
  * @returns {Promise<Object>} Normalized case state, or the existing empty state when recovery is allowed.
  */
-export async function loadConversationState(conversationId, { db = getPool(), now = Date.now } = {}) {
+export async function loadConversationState(conversationId, { db = getPool(), now = Date.now, onDegraded } = {}) {
   const cutoff = new Date(now() - stateRetentionDays() * MILLISECONDS_PER_DAY);
   const budget = getResponseBudget();
   let rows;
@@ -99,6 +99,7 @@ export async function loadConversationState(conversationId, { db = getPool(), no
     logStage('mssql.state_load_degraded', metadata);
     console.warn('MSSQL state load unavailable; continuing with conversation history', metadata);
 
+    onDegraded?.(error);
     return normalizeConversationState();
   }
 

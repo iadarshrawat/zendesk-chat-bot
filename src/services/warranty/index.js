@@ -37,7 +37,7 @@ async function extractEvidence(content) {
   }, RAG_CONFIG.conversation.evidenceTimeoutMs, 'customer.evidence');
 }
 
-/** One bounded vision/extraction call; binary uploads and their URLs never enter web research or SQL. */
+/** Analyze files for intake. The saved case contains observations without binary content or download URLs. */
 export async function prepareCustomerInput({ message, text = '', history = '', state = {}, brand }, dependencies = {}) {
   const attachments = messageAttachments(message);
   const previous = normalizeWarranty(state.warranty);

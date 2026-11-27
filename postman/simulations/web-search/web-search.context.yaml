@@ -1,5 +1,5 @@
 purpose:
-  stands_in_for: Anthropic Messages API with native web search and Sunshine Conversations message delivery.
+  stands_in_for: Anthropic Messages API with native web search and Sunshine Conversations message, form and switchboard requests.
   unblocks: Local verification of document follow-ups, production reply generation, SDK/Axios HTTP transport and single-message delivery without real customer messages or paid provider calls.
 assumptions:
   - id: native-search-contract
@@ -72,7 +72,18 @@ assumptions:
     verification: On 2026-11-25 invoked prepareCustomerInput with synthetic bytes supplied at the download boundary and the normal Claude extraction transport. A customer-photo test was rejected by automatic approval review because sending customer images to Anthropic requires explicit permission; it was not retried or sent indirectly. Synthetic-label success does not establish real-receipt accuracy or web-search availability.
     source: src/services/warranty/index.js; src/services/messaging/attachments/index.js; reference/ticket-audit-2026-11-25.md
     updated_at: 2026-11-25
+  - id: durable-inbox-answer-verification-and-group-routing
+    status: supported
+    claim: The application waits for the webhook commit, verifies generated claims and actual manual buttons, and sends a valid group_id when transferring a submitted warranty form.
+    reason: The full suite uses localhost Express requests, the real Claude SDK and Sunshine Axios client with synthetic Postman responses, and an isolated SQL transaction double.
+    verification: On 2026-11-27 all 264 tests passed with no skips. The simulation handled 174 HTTP requests including intentional provider errors. Checks included commit-before-acknowledgement, SQL replay deduplication, leases before and after the send attempt, a seven-speeds answer rejected against three-speed evidence, a missing or incorrect manual button, persisted receipt observations before response, and the passControl group ID. Live account behavior, real-receipt accuracy, and SQL Server DDL and locking still require environment-backed verification.
+    source: test/inboxDurability.test.js, test/webSearchHttp.test.js, test/handoffOfferHttp.test.js and test/warrantyFlow.test.js
+    updated_at: 2026-11-27
 fingerprints:
+  - id: durable-inbox-verification-2026-11-27
+    date: 2026-11-27
+    cli: 1.84.0
+    anthropic_sdk: 0.98.0
   - id: warranty-and-official-links-2026-11-25
     date: 2026-11-25
     cli: 1.84.0

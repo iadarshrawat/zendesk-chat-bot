@@ -49,14 +49,35 @@ const SUBMISSION_INTAKE = /\b(?:proof of purchase|receipts?|details)\b.{0,100}\b
 const FORM_ACCESS_NEGATED = /\b(?:do not|don't|no need to|never)\b.{0,50}\b(?:send|show|find|get|open|submit|fill)\b|\bnot (?:asking|looking) for\b/i;
 const PROVENANCE_QUESTION = /\b(?:source|provenance|where.{0,65}(?:data|information)|how.{0,30}know)\b/i;
 const OWN_CHAT_SUPPORT_OFFER = /\b(?:connect|help request)\b[\s\S]{0,140}\b(?:our support team|agent follow-up)\b[\s\S]{0,60}\bhere\b/i;
+const SUPPORT_CASE = String.raw`(?:(?:agent|human|warranty|support|replacement|repair|refund|review|service|follow[- ]up)\s+){0,3}(?:claims?|requests?|tickets?|cases?|forms?|escalations?|conversation|chat)`;
+const SUPPORT_RECORD = String.raw`(?:${SUPPORT_CASE}|(?:warranty |purchase )?(?:details|documents?|receipts?)|(?:human |warranty )?review)`;
+const HANDOFF_RESULT = String.raw`(?:submitted|filed|escalated|transferred|connected|forwarded|sent|routed|assigned|queued|created|opened|raised|logged|completed|approved|denied|accepted|processed|requested|handed over)`;
+const REVIEW_PROGRESS = String.raw`(?:under review|pending review|in (?:the )?(?:agent |support |review )?queue|being reviewed|with (?:our |the )?(?:support team|review team|agent))`;
+const TRANSFER_QUESTIONS = [
+  new RegExp(String.raw`^(?:has|have|was|were|is|are)\s+(?:my|the|this|our)\s+${SUPPORT_CASE}\s+(?:(?:still|already)\s+)?(?:been\s+)?(?:${HANDOFF_RESULT}|${REVIEW_PROGRESS})\b`, 'i'),
+  new RegExp(String.raw`^(?:did|have)\s+(?:you|your team)\s+(?:already\s+)?(?:submit|file|escalate|transfer|forward|send|review|approve|deny|${HANDOFF_RESULT})\b[^.!?]{0,100}\b${SUPPORT_CASE}\b`, 'i'),
+  new RegExp(String.raw`^(?:what(?:'s| is)\s+the\s+)?status\s+(?:of|on|for)\s+(?:my|the|this)\s+${SUPPORT_CASE}\b`, 'i'),
+  /\b(?:mera|meri|hamara|humara)\b.{0,55}\b(?:claim|request|ticket|case)\b.{0,45}\b(?:submit|file|escalate|transfer|forward|approve|review)\w*\b.{0,24}\b(?:hua|hui|huyi|gaya|gayi|kiya|ki)\b/i,
+  /(?:मेरा|मेरी|क्या).{0,65}(?:दावा|क्लेम|अनुरोध|टिकट|रिक्वेस्ट).{0,60}(?:जमा|भेज|एस्केलेट|ट्रांसफर|सबमिट|समीक्षा|मंजूर|स्वीकृत)/u
+];
 const UNSUPPORTED_CLAIMS = [
-  /\b(?:i(?:'ve| have| am|'m)|we(?:'ve| have| are|'re))\s+(?:(?:already|now|successfully)\s+)?(?:connect\w*|transfer\w*|escalat\w*|submitt\w*|complet\w*|creat\w*|forward\w*|notif\w*|rout\w*|sent|sending)\b.{0,90}\b(?:agent|support|team|ticket|request|case|form)\b/i,
-  /\b(?:your|the|this)\s+(?:agent\s+)?(?:form|request|ticket|case|details)\s+(?:(?:has|have)\s+(?:already\s+)?been\s+|(?:is|are|was|were)\s+)?(?:(?:already|successfully|now)\s+)?(?:submitted|received|created|forwarded|escalated|transferred|sent|routed|completed|logged|saved)\b/i,
+  new RegExp(String.raw`\b(?:i(?:'ve| have| am|'m)?|we(?:'ve| have| are|'re)?)\s+(?:(?:already|now|successfully|just)\s+){0,2}(?:${HANDOFF_RESULT}|connecting|transferring|escalating|submitting|forwarding|sending|notified)\b[^.!?]{0,100}\b(?:${SUPPORT_RECORD}|agent|support|team)\b`, 'i'),
+  new RegExp(String.raw`\b(?:your|the|this|a)\s+${SUPPORT_RECORD}\s+(?:(?:has|have)\s+(?:already\s+)?been\s+|(?:is|are|was|were)\s+)?(?:(?:already|successfully|now)\s+){0,2}(?:${HANDOFF_RESULT}|${REVIEW_PROGRESS})\b`, 'i'),
+  new RegExp(String.raw`^${SUPPORT_CASE}(?:(?:\s+status)?\s*:\s*|\s+)(?:${HANDOFF_RESULT}|${REVIEW_PROGRESS})\b`, 'i'),
+  new RegExp(String.raw`\b(?:our|the)\s+(?:support|review|warranty)\s+team\s+(?:has|have|is|are)\s+(?:already\s+|now\s+)?(?:received|reviewing|working on)\b[^.!?]{0,90}\b${SUPPORT_RECORD}\b`, 'i'),
   /\byou(?:'re| are| have been)\s+(?:now\s+)?(?:connected|transferred|queued)\b/i,
   /\b(?:thank you|thanks)\s+for\s+(?:filling|submitting|completing)\b/i,
   /\b(?:agent|team|representative)\b.{0,50}\b(?:will (?:join|contact|call|be with)|has joined|is connected|shortly)\b/i,
-  /\b(?:aapka|aapki|maine|humne)\b.{0,70}\b(?:submit|transfer|connect|forward|create)\b.{0,30}\b(?:diya|di|gaya|gayi|ho gaya|kar raha)\b/i
+  /\byou(?:'ll| will)\s+(?:hear|receive|get)\b[^.!?]{0,60}\b(?:from (?:our |the )?(?:support team|review team|agent)|(?:an? )?(?:call|email) within)\b/i,
+  /\b(?:aapka|aapki|aapke|maine|humne)\b.{0,100}\b(?:submit|file|escalate|transfer|connect|forward|create|approve|review)\w*\b.{0,42}\b(?:diya|di|gaya|gayi|ho gaya|ho gayi|kar raha|kar diya)\b/i,
+  /(?:आपका|आपकी|आपके|मैंने|हमने).{0,100}(?:जमा|भेज|एस्केलेट|ट्रांसफर|सबमिट|फ़ॉरवर्ड|समीक्षा|मंजूर|स्वीकृत).{0,45}(?:दिया|दिया गया|कर दी|हो गया|हो गई|किया गया|में है)/u
 ];
+
+function handoffText(text) {
+  return String(text || '').normalize('NFKC').replace(/[‘’]/g, "'")
+    .replace(/<[^>]*>/g, ' ').replace(/[*_~`]/g, '').replace(/\s+/g, ' ').trim()
+    .replace(/^[-•]\s+/, '');
+}
 
 export function acceptsAgentOffer(text) {
   return ACCEPTANCE.test(String(text || '').trim());
@@ -81,8 +102,13 @@ export function needsFormHelp(text) {
   return FORM_HELP.test(message) && !PRODUCT_DOCUMENT_REFERENCE.test(message);
 }
 
+export function asksTransferConfirmation(text) {
+  const question = handoffText(text);
+  return !/[?!]\s+\p{L}/u.test(question) && TRANSFER_QUESTIONS.some(pattern => pattern.test(question));
+}
+
 export function asksHandoffStatus(text) {
-  return WAITING.test(String(text || ''));
+  return WAITING.test(String(text || '')) || asksTransferConfirmation(text);
 }
 
 export function confirmsAgentRequest(text, payload) {
@@ -104,7 +130,17 @@ export function confirmsAgentRequest(text, payload) {
  * @returns {boolean} Whether the reply contains a known unsupported handoff claim.
  */
 export function hasUnsupportedHandoffClaim(text) {
-  return UNSUPPORTED_CLAIMS.some(pattern => pattern.test(String(text || '')));
+  const matches = value => UNSUPPORTED_CLAIMS.some(pattern => pattern.test(handoffText(value)));
+  return matches(text) || replyClauses(text).some(matches);
+}
+
+/** Keep guidance before a false confirmation. Later wording may assume the action happened. */
+export function withoutUnsupportedHandoffClaims(text) {
+  const clauses = replyClauses(text);
+  const firstClaim = clauses.findIndex(hasUnsupportedHandoffClaim);
+  if (firstClaim === -1) return ''; // The claim spans multiple clauses.
+  const guidance = clauses.slice(0, firstClaim).join('\n\n').trim();
+  return hasUnsupportedHandoffClaim(guidance) ? '' : guidance;
 }
 
 /**

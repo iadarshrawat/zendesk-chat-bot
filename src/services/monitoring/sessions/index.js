@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { isOfficialCustomerUrl } from '../../../common/messaging/officialLinks/index.js';
+
 const CONVERSATION_EVENT_TYPES = ['Messaging::ConversationMessage', 'Comment'];
 const CUSTOMER_AUTHOR_TYPES = ['end-user', 'user', 'customer'];
 const BOT_AUTHOR_SUBTYPES = ['ai', 'bot'];
@@ -31,7 +34,8 @@ export function conversationMessageIds(events) {
 function messageText(event) {
   const content = event.content || {};
   const attachmentPlaceholder = content.media_url || content.mediaUrl || event.attachments?.length ? '[attachment shared]' : '';
-  const rawText = content.text || content.body || content.markdownText || content.alt_text || attachmentPlaceholder;
+  const formPlaceholder = content.type === 'formResponse' ? '[form submitted]' : '';
+  const rawText = content.text || content.body || content.markdownText || content.alt_text || attachmentPlaceholder || formPlaceholder;
 
   return String(rawText)
     .replace(/<[^>]*>/g, ' ')
@@ -106,15 +110,33 @@ function speakerFor(event, requesterId) {
  * @param {number} index - Position limiting the lookback to earlier messages.
  * @returns {boolean} Whether a matching message falls within the duplicate window.
  */
-function isDuplicateMessage(messages, message, index) {
-  const earlierMessages = messages.slice(Math.max(0, index - DUPLICATE_MESSAGE_LOOKBACK), index);
-
-  return earlierMessages.some(
-    previous =>
+function findDuplicateMessage(messages, message) {
+  return messages.slice(-DUPLICATE_MESSAGE_LOOKBACK).find(previous =>
       previous.speaker === message.speaker &&
       previous.text === message.text &&
-      Math.abs(previous.at - message.at) <= DUPLICATE_MESSAGE_WINDOW_MS
-  );
+      message.at - previous.at <= DUPLICATE_MESSAGE_WINDOW_MS &&
+      // Two real bot messages can have identical text and different actions.
+      !(message.speaker === 'Bot' && previous.sunshineMessageId && message.sunshineMessageId));
+}
+
+export function monitoringLinkButtons(actions) {
+  if (!Array.isArray(actions)) return [];
+  return actions
+    .filter(action => action?.type === 'link' && typeof action.uri === 'string' &&
+      (isOfficialCustomerUrl(action.uri, 'mr-brand') || isOfficialCustomerUrl(action.uri, 'comfort-zone')))
+    .map(action => ({ type: 'link', text: String(action.text || '').slice(0, 80), uri: action.uri }))
+    .slice(0, 3);
+}
+
+function botFileAttachments(event) {
+  const content = event.content || {};
+  const file = content.type === 'file' && (content.mediaUrl || content.media_url) ? [content] : [];
+  return [...file, ...(Array.isArray(event.attachments) ? event.attachments : [])].flatMap(attachment => {
+    const name = String(attachment?.file_name || attachment?.fileName || attachment?.name || '').slice(0, 150);
+    const mediaType = String(attachment?.content_type || attachment?.mediaType || '').slice(0, 100);
+    return /\.(?:pdf|docx?|txt)$/i.test(name) || /^application\/(?:pdf|msword|vnd\.openxmlformats-officedocument)/i.test(mediaType)
+      ? [{ name, media_type: mediaType }] : [];
+  }).slice(0, 3);
 }
 
 /**
@@ -132,7 +154,7 @@ export function normalizeConversationEvents(events, requesterId) {
       continue;
     }
 
-    if (event.metadata?.public === false || event.metadata?.is_public === false) {
+    if (event.public === false || event.metadata?.public === false || event.metadata?.is_public === false) {
       continue;
     }
 
@@ -155,13 +177,33 @@ export function normalizeConversationEvents(events, requesterId) {
     }
 
     seenIds.add(id);
-    messages.push({ id, at, speaker, text });
+    const messageId = sunshineMessageId(event);
+    const linkButtons = speaker === 'Bot' ? monitoringLinkButtons(event.content?.actions) : [];
+    const fileAttachments = speaker === 'Bot' ? botFileAttachments(event) : [];
+    messages.push({
+      id, at, speaker, text,
+      ...(messageId && { sunshineMessageId: messageId }),
+      ...(linkButtons.length > 0 && { linkButtons }),
+      ...(fileAttachments.length > 0 && { fileAttachments })
+    });
   }
 
   messages.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
 
-  // A ticket Comment can mirror a Messaging event. Keep just the first copy.
-  return messages.filter((message, index) => !isDuplicateMessage(messages, message, index));
+  const unique = [];
+  for (const message of messages) {
+    const duplicate = findDuplicateMessage(unique, message);
+    if (!duplicate) {
+      unique.push(message);
+    } else if (message.speaker === 'Bot' && message.sunshineMessageId) {
+      // A Comment can mirror the original message. Preserve its join key and
+      // actions even when Zendesk logged the Comment first.
+      duplicate.sunshineMessageId = message.sunshineMessageId;
+      if (message.linkButtons) duplicate.linkButtons = message.linkButtons;
+      if (message.fileAttachments) duplicate.fileAttachments = message.fileAttachments;
+    }
+  }
+  return unique;
 }
 
 /**
@@ -234,21 +276,15 @@ export function monitoringSessionId(ticketId, session) {
   return `ai-monitor:v2:${ticketId}:${session.firstMessageId}`.slice(0, 255);
 }
 
-/**
- * Attach verified transfers only to the session containing their request and transfer time.
- * @param {Array<Object>} sessions - Chronological customer-led sessions.
- * @param {Array<Object>} events - Raw events, including forms without readable text.
- * @param {Array<Object>} transfers - Confirmed SQL history matched to this ticket's message IDs.
- * @param {number} idleMs - The configured session idle gap.
- * @returns {Array<Object>} Sessions with a confirmedHandoff flag; original identities and dates stay unchanged.
- */
-export function attachConfirmedHandoffs(sessions, events, transfers, idleMs) {
+/** Find the first verified handoff, including one that occurred between customer sessions. */
+export function escalatedMonitoringSession(sessions, messages, events, transfers, idleMs) {
   const eventTimes = new Map();
   for (const event of events) {
     const id = sunshineMessageId(event);
     if (id) eventTimes.set(id, Date.parse(event.created_at || event.received_at));
   }
-  const confirmed = new Set();
+  const handoffs = messages.filter(message => message.speaker === 'Agent')
+    .map(message => ({ at: message.at, id: `agent:${message.id}`, message }));
   for (const transfer of transfers) {
     if (!transfer.transfer_started_at || !transfer.confirmed_at) continue;
     const startedAt = new Date(transfer.transfer_started_at).getTime();
@@ -258,42 +294,43 @@ export function attachConfirmedHandoffs(sessions, events, transfers, idleMs) {
     const formAt = eventTimes.get(transfer.form_message_id);
     const anchorAt = Number.isFinite(sourceAt) ? sourceAt : formAt;
     if (!Number.isFinite(anchorAt)) continue;
-    // Zendesk's log creation time can lag the original Sunshine receipt; identity is the primary link.
-    const handoffAt = Math.max(startedAt, anchorAt);
-    const index = sessions.findIndex((session, i) => {
-      const end = Math.min(sessions[i + 1]?.startedAt ?? Infinity, Math.max(session.lastMessageAt, session.lastCustomerAt + idleMs));
-      return (
-        handoffAt >= session.startedAt &&
-        handoffAt < end &&
-        (!Number.isFinite(sourceAt) || (sourceAt >= session.startedAt && sourceAt < end))
-      );
+    handoffs.push({
+      id: `transfer:${transfer.source_message_id || transfer.form_message_id}`,
+      at: Math.max(confirmedAt, anchorAt),
+      sourceAt
     });
-    if (index !== -1) confirmed.add(index);
   }
-  return sessions.map((session, index) => ({ ...session, confirmedHandoff: confirmed.has(index) }));
+
+  const firstHandoff = handoffs.filter(handoff => handoff.at >= sessions[0]?.startedAt)
+    .sort((a, b) => a.at - b.at || a.id.localeCompare(b.id))[0];
+  if (!firstHandoff) return null;
+
+  const inSession = sessions.find((session, index) => {
+    if (firstHandoff.message) return session.messages.includes(firstHandoff.message);
+    const end = Math.min(sessions[index + 1]?.startedAt ?? Infinity, session.lastCustomerAt + idleMs);
+    return firstHandoff.at >= session.startedAt && firstHandoff.at < end &&
+      (!Number.isFinite(firstHandoff.sourceAt) || firstHandoff.sourceAt >= session.startedAt);
+  });
+  if (inSession) return { ...inSession, confirmedHandoff: true };
+
+  const previousSessions = sessions.filter(session => session.startedAt <= firstHandoff.at);
+  const lastCustomer = messages.findLast(message => message.speaker === 'Customer' && message.at <= firstHandoff.at);
+  return {
+    firstMessageId: `handoff:${createHash('sha256').update(firstHandoff.id).digest('hex')}`,
+    number: previousSessions.length + 1,
+    startedAt: firstHandoff.at,
+    lastMessageAt: firstHandoff.at,
+    lastCustomerAt: lastCustomer.at,
+    messages: firstHandoff.message ? [firstHandoff.message] : [],
+    confirmedHandoff: true
+  };
 }
 
 /**
- * Prefer verified session-specific transfer evidence, retaining agent replies and legacy wording as compatibility fallbacks.
+ * Recognize confirmed transfer evidence or public human replies in this session.
  * @param {Object} session - The target detected session.
- * @param {Array<string>} ticketTags - Existing tags on the ticket.
  * @returns {boolean} Whether automated scoring should be skipped for this session.
  */
-export function isEscalatedMonitoringSession(session, ticketTags = []) {
-  if (session.confirmedHandoff === true) return true;
-  return session.messages.some(message => {
-    if (message.speaker === 'Agent') {
-      return true;
-    }
-
-    if (!ticketTags.includes('escalated_to_agent')) {
-      return false;
-    }
-
-    const botAnnouncedHandoff =
-      message.speaker === 'Bot' &&
-      (/connecting you to a human agent/i.test(message.text) || /our team will connect with you/i.test(message.text));
-
-    return botAnnouncedHandoff;
-  });
+export function isEscalatedMonitoringSession(session) {
+  return session.confirmedHandoff === true || session.messages.some(message => message.speaker === 'Agent');
 }

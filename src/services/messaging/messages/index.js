@@ -13,6 +13,8 @@ import { getSupportBrandByWidgetId, resolveSupportBrand } from '../../../config/
 import { customerMessages } from '../../../lib/message/index.js';
 import { customerLinkMessage } from '../../../common/messaging/officialLinks/index.js';
 import { hasMessageAttachment } from '../../../common/messaging/attachments/index.js';
+import { getInboxDelivery } from '../../../common/messaging/delivery/index.js';
+import { saveDeliveredLinks } from '../../../models/linkDeliveries/index.js';
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 const IGNORED_HISTORY_MESSAGE = 'What would you like to know next?';
@@ -69,6 +71,7 @@ export function buildTextMessage(message, options = {}) {
  * @returns {Promise<Object>} The Sunshine response data; propagates the original delivery error.
  */
 export async function sendSunshineMessage(conversationId, message, options = {}) {
+  const delivery = getInboxDelivery();
   const requestDeadline = {
     stage: 'sunshine.message_send',
     timeoutCode: 'SUNSHINE_SEND_TIMEOUT',
@@ -90,14 +93,24 @@ export async function sendSunshineMessage(conversationId, message, options = {})
     const sunshineClient = createSunshineClient();
     const payload = buildTextMessage(message, options);
     const response = await runWithDeadline(
-      ({ signal, timeoutMs }) => {
+      async ({ signal, timeoutMs }) => {
+        await delivery?.beforeSend(signal);
+        signal?.throwIfAborted();
         postStarted = true;
-        return postConversationMessage(sunshineClient, conversationId, payload, requestOptions(signal, timeoutMs));
+        const sent = await postConversationMessage(sunshineClient, conversationId, payload, requestOptions(signal, timeoutMs));
+        if (delivery) delivery.sent = true;
+        return sent;
       },
       requestDeadline
     );
 
     span.end({ httpStatus: response.status });
+    if (delivery) {
+      const links = (payload.content.actions || []).filter(action => action.type === 'link');
+      const messageId = response.data?.messages?.[0]?.id || response.data?.message?.id;
+      await saveDeliveredLinks(messageId, links).catch(error =>
+        console.warn('Delivered link evidence unavailable', safeErrorMetadata(error)));
+    }
 
     return response.data;
   } catch (error) {
@@ -137,8 +150,13 @@ export async function sendWelcomeMessage(event) {
  */
 export async function sendSunshineForm(conversationId, fields, options = {}) {
   const client = createSunshineClient();
+  const delivery = getInboxDelivery();
+  let postStarted = false;
 
   try {
+    await delivery?.beforeSend(options.signal);
+    options.signal?.throwIfAborted();
+    postStarted = true;
     const response = await postConversationMessage(
       client,
       conversationId,
@@ -153,9 +171,10 @@ export async function sendSunshineForm(conversationId, fields, options = {}) {
       [{ timeout: options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS }]
     );
 
+    if (delivery) delivery.sent = true;
     return response.data;
   } catch (error) {
-    markDeliveryUncertain(error);
+    if (postStarted) markDeliveryUncertain(error);
     throw error;
   }
 }

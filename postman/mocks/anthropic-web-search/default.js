@@ -3,6 +3,7 @@
 const http = require('node:http');
 let requests = [];
 const sourceUrl = 'https://manufacturer.example.com/products/tropic-breeze';
+const manualUrl = 'https://manufacturer.example.com/manuals/example-model-100.pdf';
 const result = {
   type: 'web_search_tool_result', tool_use_id: 'srvtoolu_test',
   content: [{ type: 'web_search_result', url: sourceUrl, title: 'Example product page', encrypted_content: 'unchanged-search-content' }]
@@ -39,7 +40,8 @@ http.createServer(async (req, res) => {
   const context = JSON.parse(typeof content === 'string' ? content : content.at(-1).text);
   const scenario = /scenario:([a-z-]+)/.exec(context.customerText || context.customerQuestion || context.question)?.[1] || 'success';
   const research = body.tools?.some(tool => tool.name === 'web_search');
-  requests.push({ scenario, research, body });
+  const audit = body.system?.[0]?.text?.includes('You are an evidence auditor');
+  requests.push({ scenario, research, audit, body });
   const message = (blocks, stopReason = 'end_turn') => respond(res, 200, {
     id: 'msg_simulated', type: 'message', role: 'assistant', model: body.model,
     content: blocks, stop_reason: stopReason, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 100 }
@@ -58,6 +60,19 @@ http.createServer(async (req, res) => {
     return message([{type:'text',text:JSON.stringify({intent:context.customerText.includes('warranty length')?'information':'claim',facts,
       uploads:images.length?[{index:0,kind:'receipt',readable:true,summary:'Synthetic Example Store receipt for EX100 on 2026-05-10.'}]:[],unavailable:[]})}]);
   }
+  if (audit) {
+    if (scenario === 'audit-unavailable') return respond(res, 503,
+      { type: 'error', error: { type: 'overloaded_error', message: 'Synthetic audit outage' } });
+    let verdict = { verified: true, sourceLabels: [], reason: 'no_factual_claims' };
+    const unsupported = context.previousReply.includes('seven speeds') || context.previousReply.includes('covers all repairs') ||
+      (context.replyStatus === 'answered' && context.requestedDocument === 'manual' &&
+        !context.linkButtons.some(button => button.uri === manualUrl));
+    if (unsupported) verdict = { verified: false, sourceLabels: [], reason: 'insufficient_evidence' };
+    else if (context.replyStatus === 'answered') {
+      verdict = { verified: true, sourceLabels: [context.allowedSourceLabels.at(-1)], reason: 'verified' };
+    }
+    return message([{ type: 'text', text: JSON.stringify(verdict) }]);
+  }
   if (research) {
     const tool = body.tools[0];
     if (tool.type !== 'web_search_20250305' || tool.max_uses < 1 || body.output_config?.format) {
@@ -67,13 +82,21 @@ http.createServer(async (req, res) => {
     if (scenario === 'tool-error') return message([{ type: 'web_search_tool_result', tool_use_id: 'srvtoolu_test',
       content: { type: 'web_search_tool_result_error', error_code: 'unavailable' } }]);
     if (scenario === 'no-results') return message([{ type: 'web_search_tool_result', tool_use_id: 'srvtoolu_test', content: [] }]);
-    if (['manual', 'manual-clarify-loop'].includes(scenario)) {
-      const manualUrl = 'https://manufacturer.example.com/manuals/example-model-100.pdf';
+    if (['manual', 'manual-clarify-loop', 'missing-manual-button', 'wrong-manual-type'].includes(scenario)) {
       return message([
         { ...result, content: [{ ...result.content[0], url: manualUrl, title: 'Example Model 100 instruction manual' }] },
         { type: 'text', text: 'The Example Model 100 instruction manual is available at the cited URL.', citations: [
           { ...finding.citations[0], url: manualUrl, title: 'Example Model 100 instruction manual', cited_text: 'Example Model 100 instruction manual.' }
         ] }
+      ]);
+    }
+    if (scenario === 'wrong-fact') {
+      const fanUrl = 'https://manufacturer.example.com/products/example-fan';
+      const text = 'The Example Model 100 fan has three speeds.';
+      return message([
+        { ...result, content: [{ ...result.content[0], url: fanUrl, title: 'Synthetic fan specifications' }] },
+        { type: 'text', text, citations: [{ ...finding.citations[0], url: fanUrl,
+          title: 'Synthetic fan specifications', cited_text: text }] }
       ]);
     }
     if (scenario === 'exposure-content') {
@@ -103,14 +126,24 @@ http.createServer(async (req, res) => {
     status: 'insufficient', reply: 'I could not confirm that product detail.', sourceLabels: [],
     pendingQuestion: null, offerAgent: false, informationNeeded: 'knowledge'
   };
-  if (hasWebEvidence || ['local-success', 'answer-stray-customer'].includes(scenario)) {
+  if (hasWebEvidence || ['local-success', 'answer-stray-customer', 'audit-unavailable',
+    'wrong-fact', 'missing-manual-button', 'wrong-manual-type'].includes(scenario)) {
     answer.status = 'answered';
     answer.informationNeeded = 'none';
     answer.reply = 'Example product: a dry air and fabric deodorizer.';
     answer.sourceLabels = [context.retrieval.allowedSourceLabels.at(-1)];
-    if (['manual', 'manual-clarify-loop'].includes(scenario)) answer.reply = 'Here is the [instruction manual](https://manufacturer.example.com/manuals/example-model-100.pdf).';
+    if (['manual', 'manual-clarify-loop', 'missing-manual-button', 'wrong-manual-type'].includes(scenario)) {
+      answer.reply = hasWebEvidence ? `Here is the [instruction manual](${manualUrl}).`
+        : scenario === 'wrong-manual-type' ? `Here is the [instruction manual](${sourceUrl}).`
+          : 'The instruction manual is available below.';
+    }
+    if (scenario === 'wrong-fact') answer.reply = hasWebEvidence ? 'The fan has three speeds.' : 'The fan has seven speeds.';
     if (scenario === 'answer-stray-customer') answer.informationNeeded = 'customer';
     if (scenario === 'exposure-content') answer.reply = 'The supplied warning does not establish product-specific exposure conditions.';
+  } else if (scenario === 'conversation-claim') {
+    answer.status = 'conversation';
+    answer.informationNeeded = 'none';
+    answer.reply = 'Our warranty covers all repairs for five years.';
   } else if (['clarify', 'clarify-missing-pending'].includes(scenario)) {
     answer.status = 'clarify';
     answer.reply = 'Which product model do you have?';

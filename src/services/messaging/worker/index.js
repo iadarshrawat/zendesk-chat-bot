@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { claimNext, renewLease, finishJob } from '../../../models/inbox/index.js';
+import { claimNext, renewLease, markDeliveryStarted, finishJob } from '../../../models/inbox/index.js';
 import { processMessageEvent } from '../dispatch/index.js';
 import { sendWelcomeMessage } from '../messages/index.js';
-import { logStage } from '../../../common/utils/timingLogger/index.js';
+import { logStage, safeErrorMetadata } from '../../../common/utils/timingLogger/index.js';
+import { runWithInboxDelivery } from '../../../common/messaging/delivery/index.js';
 
 const LEASE_RENEWAL_INTERVAL_MS = 30_000;
 
@@ -31,7 +32,7 @@ async function processInboxJob(job) {
 }
 
 /**
- * Claim and renew a job lease, process it, and persist its in-memory completion or retry status.
+ * Claim a durable job and record each customer-visible send before it can leave the process.
  * @param {string} workerId - Worker owning the job lease.
  * @returns {Promise<boolean>} Whether a job was claimed and processed.
  */
@@ -49,10 +50,22 @@ export async function processOneInboxJob(workerId = randomUUID()) {
   leaseRenewalTimer.unref();
 
   let processingError;
+  const delivery = {
+    beforeSend: signal => markDeliveryStarted(job, workerId, signal),
+    async beforeStateWrite() {
+      if (!await renewLease(job, workerId)) {
+        throw Object.assign(new Error('Inbox lease was lost before saving state'), { code: 'INBOX_LEASE_LOST' });
+      }
+    },
+    sent: false
+  };
   try {
-    await processInboxJob(job);
+    await runWithInboxDelivery(delivery, () => processInboxJob(job));
   } catch (error) {
     processingError = error;
+    // An earlier send in this job (for example the prompt preceding a form)
+    // can succeed before a later step fails. Do not replay the whole turn.
+    if (delivery.sent) processingError.deliveryUncertain = true;
   } finally {
     clearInterval(leaseRenewalTimer);
   }
@@ -63,7 +76,7 @@ export async function processOneInboxJob(workerId = randomUUID()) {
       sequenceId: job.sequence_id,
       status,
       attempts: job.attempts,
-      message: processingError.message
+      ...safeErrorMetadata(processingError)
     });
   }
 

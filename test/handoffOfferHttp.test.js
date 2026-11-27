@@ -58,7 +58,7 @@ test('agent invitation and confirmation use distinct Sunshine HTTP messages', { 
     ['../src/api/zendesk/customObjects/index.js', `
       export async function fetchEscalationCategories() {
         globalThis.handoffOfferHttpFixture.categoryReads += 1;
-        return { data: { custom_object_records: [] } };
+        return { data: { custom_object_records: [{ name: 'Warranty review', custom_object_fields: { group_id: '731042' } }] } };
       }
     `],
     ['../src/services/businessHours/index.js', `
@@ -160,4 +160,32 @@ test('agent invitation and confirmation use distinct Sunshine HTTP messages', { 
       assert.equal(fixture.categoryReads, 0, 'Replayed agreement must not count as confirmation');
     });
   }
+
+  await t.test('a validated warranty form sends the configured support group in the passControl request', async () => {
+    assert.equal((await fetch(`${simulationUrl}/__reset`, { method: 'POST' })).status, 200);
+    fixture.state = {
+      conversationId: 'handoff-http-conversation', webUserId: 'handoff-http-user', attemptId: 'simulation-handoff',
+      revision: 1, status: 'offer_pending', data: { offerStage: 'confirmation' }
+    };
+    assert.equal(await handleHandoffEvent(customerEvent('simulation-live', customerMessages.confirmationButtons[0])), true);
+    assert.equal(fixture.state.status, 'form_pending');
+    assert.ok((await accepted()).some(delivered => delivered.id === fixture.state.formMessageId && delivered.content.type === 'form'));
+    const submission = customerEvent('simulation-live', '');
+    submission.payload.message.quotedMessage = { message: { id: fixture.state.formMessageId } };
+    submission.payload.message.content = { type: 'formResponse', fields: [
+      { name: 'name', text: 'Synthetic Customer' },
+      { name: 'email', email: 'customer@example.test' },
+      { name: 'category', select: [{ name: 'warranty_review' }] },
+      { name: 'description', text: 'Synthetic warranty review' }
+    ] };
+    assert.equal(await handleHandoffEvent(submission), true);
+    assert.equal(fixture.state.status, 'transferred');
+    assert.equal((await accepted()).at(-1).content.markdownText, customerMessages.handoff);
+    assert.equal(await handleHandoffEvent(structuredClone(submission)), true);
+    const [transfer, extra] = await (await fetch(`${simulationUrl}/__transfers`)).json();
+    assert.equal(extra, undefined);
+    assert.equal(transfer.body.switchboardIntegration, 'zd-agentWorkspace');
+    assert.equal(transfer.body.metadata['dataCapture.systemField.group_id'], '731042');
+    assert.equal(transfer.body.metadata['dataCapture.systemField.groupId'], undefined);
+  });
 });

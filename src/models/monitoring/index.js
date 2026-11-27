@@ -83,6 +83,28 @@ export async function completedSessionIds(db, ticketId) {
 }
 
 /**
+ * Exclude tickets with any saved escalation before fetching their conversations.
+ * The final escalation row is durable even if Zendesk tags or ownership change.
+ * @param {Object} db - SQL connection pool.
+ * @param {Array<string|number>} ticketIds - Tickets in the current export window.
+ * @returns {Promise<Set<string>>} Permanently excluded ticket IDs, including historical escalations.
+ */
+export async function escalatedTicketIds(db, ticketIds) {
+  if (!ticketIds.length) return new Set();
+  const result = await executeBoundedSql(
+    db,
+    `SELECT DISTINCT s.ticket_id
+      FROM ${sqlTable('bot_monitor_sessions')} AS s
+      INNER JOIN ${sqlTable('bot_monitor_evaluations')} AS e ON e.session_id = s.session_id
+      WHERE s.ticket_id IN (SELECT value FROM OPENJSON(@ticketIds))
+        AND (e.csat_score = 'escalated' OR e.monitoring_status = 'escalated');`,
+    { ticketIds: JSON.stringify([...new Set(ticketIds.map(String))]) },
+    { timeoutMs: 10_000, retryRead: true, stage: 'mssql.monitor_exclusions', parameterTypes: { ticketIds: sql.NVarChar(sql.MAX) } }
+  );
+  return new Set((result.recordset || []).map(row => String(row.ticket_id)));
+}
+
+/**
  * Correct a proven handoff's outcome without rescoring or moving its original reporting dates and intent.
  * @param {Object} db - SQL connection pool.
  * @param {Object} record - Validated session record with the fixed escalated outcome.

@@ -4,17 +4,17 @@ import { fetchIncrementalTicketsPage } from '../../../api/zendesk/tickets/index.
 import { fetchConversationEvents } from '../../../api/zendesk/conversations/index.js';
 import { createZendeskClient } from '../../../api/zendesk/client/index.js';
 import { getPool } from '../../../loaders/database/sql/index.js';
-import { completedSessionIds, saveMonitoringSession, correctMonitoringEscalation } from '../../../models/monitoring/index.js';
+import { completedSessionIds, escalatedTicketIds, saveMonitoringSession, correctMonitoringEscalation } from '../../../models/monitoring/index.js';
 import { listConfirmedHandoffTransfers } from '../../../models/handoff/index.js';
+import { deliveredLinksByMessageId } from '../../../models/linkDeliveries/index.js';
 import { SESSION_GAP_MS } from '../../../common/monitoring/validation/index.js';
-import { evaluateSession, sessionEvaluationRecord } from '../evaluation/index.js';
+import { evaluateSession, escalatedEvaluation, sessionEvaluationRecord } from '../evaluation/index.js';
 import {
   detectMonitoringSessions,
   monitoringSessionId,
   normalizeConversationEvents,
   conversationMessageIds,
-  attachConfirmedHandoffs,
-  isEscalatedMonitoringSession
+  escalatedMonitoringSession
 } from '../sessions/index.js';
 import { resolveMonitoringIntent } from '../intents/index.js';
 import { safeErrorMetadata } from '../../../common/utils/timingLogger/index.js';
@@ -73,7 +73,27 @@ async function fetchUpdatedTickets(client, now) {
 }
 
 /**
- * Save due AI sessions and correct completed outcomes only when session-specific escalation evidence exists.
+ * Save one final escalation entry and stop monitoring the ticket without an idle wait or model request.
+ * @param {Object} db - SQL connection pool.
+ * @param {Object} ticket - Zendesk ticket metadata.
+ * @param {Object} session - The session or separate terminal entry for the verified handoff.
+ * @param {number} now - Detection time.
+ * @returns {Promise<Array<Object>>} A newly written or corrected final escalation result.
+ */
+async function finalizeEscalatedTicket(db, ticket, session, now) {
+  const evaluation = escalatedEvaluation();
+  const record = sessionEvaluationRecord(ticket, session, evaluation, now);
+  const completedIds = await completedSessionIds(db, ticket.id);
+  const written = completedIds.has(record.session_id)
+    ? await correctMonitoringEscalation(db, record)
+    : await saveMonitoringSession(db, record) || await correctMonitoringEscalation(db, record);
+  if (!written) return [];
+  console.log('Monitoring stopped for escalated ticket', { ticketId: String(ticket.id), session: session.number });
+  return [{ ticket_id: ticket.id, session_number: session.number, ...evaluation }];
+}
+
+/**
+ * Finalize escalated tickets immediately; evaluate due sessions only while a ticket remains AI-owned.
  * @param {Object} client - Authenticated provider client.
  * @param {Object} db - SQL connection pool.
  * @param {Object} ticket - Zendesk ticket metadata.
@@ -81,7 +101,8 @@ async function fetchUpdatedTickets(client, now) {
  * @returns {Promise<Array<Object>>} Newly persisted session evaluation results for the ticket.
  */
 async function processTicket(client, db, ticket, now) {
-  const events = await fetchConversationEvents(client, ticket.id);
+  const events = (await fetchConversationEvents(client, ticket.id))
+    .filter(event => Date.parse(event.created_at || event.received_at) <= now);
   const hasMessagingEvents = events.some(event => event.type === 'Messaging::ConversationMessage');
   if (!hasMessagingEvents) {
     return [];
@@ -102,29 +123,32 @@ async function processTicket(client, db, ticket, now) {
     return [];
   }
 
-  if (!detected.some(session => session.lastCustomerAt + SESSION_GAP_MS <= now)) {
-    return [];
+  const transfers = (await listConfirmedHandoffTransfers(db, conversationMessageIds(events))).filter(transfer => {
+    const startedAt = new Date(transfer.transfer_started_at).getTime();
+    const confirmedAt = new Date(transfer.confirmed_at).getTime();
+    return transfer.transfer_started_at && transfer.confirmed_at && Number.isFinite(startedAt) &&
+      Number.isFinite(confirmedAt) && confirmedAt >= startedAt && confirmedAt <= now;
+  });
+  // Tags can identify candidates. A permanent stop requires provider or human evidence.
+  const escalation = escalatedMonitoringSession(detected, messages, events, transfers, SESSION_GAP_MS);
+  if (escalation) return finalizeEscalatedTicket(db, ticket, escalation, now);
+
+  const dueSessions = detected.filter(session => session.lastCustomerAt + SESSION_GAP_MS <= now);
+  if (!dueSessions.length) return [];
+  const completedIds = await completedSessionIds(db, ticket.id);
+  const pendingSessions = dueSessions.filter(session => !completedIds.has(monitoringSessionId(ticket.id, session)));
+  if (!pendingSessions.length) return [];
+
+  const cutoff = pendingSessions.at(-1).lastMessageAt;
+  const botMessages = messages.filter(message => message.speaker === 'Bot' && message.sunshineMessageId && message.at <= cutoff);
+  const delivered = await deliveredLinksByMessageId(db, botMessages.map(message => message.sunshineMessageId));
+  for (const message of botMessages) {
+    const buttons = delivered.get(message.sunshineMessageId);
+    if (buttons?.length) message.linkButtons = buttons;
   }
 
-  const transfers = await listConfirmedHandoffTransfers(db, conversationMessageIds(events));
-  const sessions = attachConfirmedHandoffs(detected, events, transfers, SESSION_GAP_MS);
-  const dueSessions = sessions.filter(session => session.lastCustomerAt + SESSION_GAP_MS <= now);
-  const completedIds = await completedSessionIds(db, ticket.id);
-
   const results = [];
-  for (const session of dueSessions) {
-    const sessionId = monitoringSessionId(ticket.id, session);
-
-    if (completedIds.has(sessionId)) {
-      if (isEscalatedMonitoringSession(session, ticket.tags || [])) {
-        const evaluation = await evaluateSession(ticket, session, messages);
-        if (await correctMonitoringEscalation(db, sessionEvaluationRecord(ticket, session, evaluation, now))) {
-          console.log('Monitoring escalation corrected', { ticketId: String(ticket.id), session: session.number });
-        }
-      }
-      continue;
-    }
-
+  for (const session of pendingSessions) {
     const evaluation = { ...(await evaluateSession(ticket, session, messages)) };
     try {
       evaluation.intent_id = await resolveMonitoringIntent({
@@ -147,8 +171,6 @@ async function processTicket(client, db, ticket, now) {
     if (!saved) {
       continue;
     }
-    completedIds.add(sessionId);
-
     results.push({
       ticket_id: ticket.id,
       session_number: session.number,
@@ -166,7 +188,7 @@ async function processTicket(client, db, ticket, now) {
  * @param {Array} errors - Existing polling or retrieval failures.
  * @returns {Object} The monitoring poll summary.
  */
-function summarizeResults(tickets, results, errors) {
+function summarizeResults(tickets, results, errors, excludedTickets) {
   const scoreBreakdown = {
     satisfied: 0,
     neutral: 0,
@@ -180,6 +202,7 @@ function summarizeResults(tickets, results, errors) {
 
   return {
     total_tickets: tickets.length,
+    excluded_tickets: excludedTickets,
     evaluated_sessions: results.length,
     score_breakdown: scoreBreakdown,
     errors: errors.length
@@ -201,10 +224,12 @@ export async function runReport() {
     const db = getPool();
 
     const tickets = await fetchUpdatedTickets(client, now);
+    const excludedIds = await escalatedTicketIds(db, tickets.map(ticket => ticket.id));
     const errors = [];
     const results = [];
 
     for (const ticket of tickets) {
+      if (excludedIds.has(String(ticket.id))) continue;
       try {
         const ticketResults = await processTicket(client, db, ticket, now);
         results.push(...ticketResults);
@@ -214,7 +239,7 @@ export async function runReport() {
       }
     }
 
-    const summary = summarizeResults(tickets, results, errors);
+    const summary = summarizeResults(tickets, results, errors, excludedIds.size);
     console.log('Monitoring poll complete', summary);
 
     return {

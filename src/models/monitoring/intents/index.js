@@ -89,6 +89,7 @@ export async function readMonitoringIntentSessions(db, after = '', { allSessions
       INNER JOIN ${sqlTable('bot_monitor_sessions')} AS s ON s.session_id = e.session_id
       WHERE (@allSessions = 1 OR e.intent_classified_at IS NULL) AND e.session_id > @after
         AND (@before IS NULL OR e.updated_at <= @before)
+        AND NOT (e.monitoring_status = 'escalated' AND e.first_message_id LIKE 'handoff:%')
       ORDER BY e.session_id`,
     { after, allSessions, before },
     {

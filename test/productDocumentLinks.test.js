@@ -130,3 +130,87 @@ test('already-published records resolve their explicit model even when model ind
     assert.equal(parameters.find(parameter => parameter.name === '@productName').value, 'cz6c');
   }
 });
+
+test('only a retrieved official link can complete a manual request, with or without valid citations', async () => {
+  const rejectedReplies = [
+    { text: 'The CZ6C manual is available below.', labels: ['PRODUCT 1'] },
+    { text: 'The CZ6C manual is available below.', labels: ['UNKNOWN SOURCE'] },
+    { text: 'Here is [the download](https://support.mrbrands.com/files/cz6c-invented.pdf).', labels: ['PRODUCT 1'] },
+    { text: 'Here is [the download](https://retailer.example.test/cz6c.pdf).', labels: ['PRODUCT 1'] }
+  ];
+  const documentText = `[PRODUCT 1] CZ6C instruction manual available at ${manualUrl}`;
+  for (const sample of rejectedReplies) {
+    let searched = 0;
+    const auditCalls = [];
+    const rag = {
+      plan: { intent: 'knowledge', turnType: 'follow_up', filters: { productName: 'CZ6C' } },
+      productIdentity: { status: 'resolved', products: [clipFan] },
+      sources: [{ label: 'PRODUCT 1', type: 'product' }], products: [clipFan], chunks: [],
+      errors: [], hasResults: true, context: documentText, recoveryAttempted: false
+    };
+    const pipeline = createReplyPipeline({
+      retrieveKnowledge: async () => structuredClone(rag),
+      recoverKnowledge: async () => { throw new Error('A missing verified link should go straight to document lookup'); },
+      searchWeb: async ({ rag: previous }) => { searched++; return { ...previous, webSearchUsed: true }; },
+      generateAnswer: async ({ rag: evidence }) => ({ content: [{ type: 'text', text: JSON.stringify({
+        status: 'answered',
+        reply: evidence.webSearchUsed ? `Here is the [CZ6C instruction manual](${manualUrl}).` : sample.text,
+        sourceLabels: evidence.webSearchUsed ? ['PRODUCT 1'] : sample.labels
+      }) }] }),
+      auditAnswer: async ({ previousAnswer }) => {
+        auditCalls.push(previousAnswer.deliveredLinks);
+        return { content: [{ type: 'text', text: JSON.stringify({ verified: true, reason: 'verified', sourceLabels: ['PRODUCT 1'] }) }] };
+      },
+      logger: { log() {} }
+    });
+    const answer = await pipeline('Mr Brand', '', 'Please send the CZ6C manual.', { detailed: true });
+    assert.equal(searched, 1, sample.text);
+    assert.equal(answer.status, 'answered', sample.text);
+    assert.deepEqual(answer.deliveredLinks, [{ text: 'CZ6C instruction manual', uri: manualUrl }]);
+    assert.deepEqual(auditCalls, [answer.deliveredLinks]);
+  }
+});
+
+test('the verifier sees the delivered buttons and can reject a wrong resource within the official domains', async () => {
+  const url = clipFan.documentationUrl;
+  const pipeline = createReplyPipeline({
+    retrieveKnowledge: async () => ({
+      plan: { intent: 'knowledge', turnType: 'follow_up', filters: { productName: 'CZ6C' } },
+      products: [clipFan], chunks: [], errors: [], hasResults: true, recoveryAttempted: true,
+      sources: [{ label: 'PRODUCT 1', type: 'product' }], context: `Product-page-only link for CZ6C at ${url}`
+    }),
+    generateAnswer: async () => ({ content: [{ type: 'text', text: JSON.stringify({
+      status: 'answered', sourceLabels: ['PRODUCT 1'], reply: `Here is the [SDS](${url}).`
+    }) }] }),
+    auditAnswer: async ({ previousAnswer }) => {
+      assert.equal(previousAnswer.requestedDocument, 'safety_data_sheet');
+      assert.deepEqual(previousAnswer.deliveredLinks.map(link => link.uri), [url]);
+      return { content: [{ type: 'text', text: JSON.stringify({ verified: false, reason: 'insufficient_evidence', sourceLabels: [] }) }] };
+    },
+    logger: { log() {} }
+  });
+  const answer = await pipeline('Mr Brand', '', 'Please send the CZ6C safety data sheet.', { detailed: true });
+  assert.equal(answer.status, 'insufficient');
+  assert.match(answer.reply, /requested safety data sheet/);
+  assert.deepEqual(answer.deliveredLinks, []);
+  assert.doesNotMatch(answer.reply, /https:\/\//);
+});
+
+test('the stored document type catches a catalogued manual presented as an SDS', async () => {
+  const pipeline = createReplyPipeline({
+    retrieveKnowledge: async () => ({
+      plan: { intent: 'knowledge', turnType: 'follow_up', filters: { productName: 'CZ6C' } },
+      productIdentity: { status: 'resolved', products: [clipFan] },
+      products: [clipFan], chunks: [], errors: [], hasResults: true, recoveryAttempted: true,
+      sources: [{ label: 'PRODUCT 1', type: 'product' }], context: `Instruction manual: ${manualUrl}`
+    }),
+    generateAnswer: async () => ({ content: [{ type: 'text', text: JSON.stringify({
+      status: 'answered', sourceLabels: ['PRODUCT 1'], reply: `Here is the [SDS](${manualUrl}).`
+    }) }] }),
+    logger: { log() {} }
+  });
+  const answer = await pipeline('Mr Brand', '', 'Please send the CZ6C safety data sheet.', { detailed: true });
+  assert.equal(answer.status, 'insufficient');
+  assert.match(answer.reply, /requested safety data sheet/);
+  assert.deepEqual(answer.deliveredLinks, []);
+});

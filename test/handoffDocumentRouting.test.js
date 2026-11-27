@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { registerHooks } from 'node:module';
 process.env.BOT_SUPPORT_MODE = 'live';
+process.env.CATEGORY_OBJECT_NAME = 'test-routing-categories';
 
 // Exercise the real dispatcher and handoff state machine. Replace only external
 // I/O and the subsequent knowledge processor; no messages or database writes occur.
@@ -45,9 +46,13 @@ const mockSources = new Map([
   `],
   ['../src/api/sunshine/conversations/index.js', `
     export async function passConversationControl(client, conversationId, metadata) {
-      globalThis.handoffRoutingFixture.transfers.push({ conversationId, metadata });
-      globalThis.handoffRoutingFixture.owner = 'agentWorkspace';
-      return {};
+      const f = globalThis.handoffRoutingFixture;
+      f.transfers.push({ conversationId, metadata });
+      if (f.transferStatus >= 400 && f.transferStatus !== 408) {
+        throw Object.assign(new Error('Synthetic transfer rejection'), { response: { status: f.transferStatus } });
+      }
+      if (f.transferStatus === 200) f.owner = 'agentWorkspace';
+      return { status: f.transferStatus };
     }
     export async function fetchSunshineConversation(client, id) {
       return { data: { conversation: { id, activeSwitchboardIntegration: globalThis.handoffRoutingFixture.owner } } };
@@ -57,7 +62,9 @@ const mockSources = new Map([
     export async function createZendeskClient() { return {}; }
   `],
   ['../src/api/zendesk/customObjects/index.js', `
-    export async function fetchEscalationCategories() { return { data: { custom_object_records: [] } }; }
+    export async function fetchEscalationCategories() {
+      return { data: { custom_object_records: structuredClone(globalThis.handoffRoutingFixture.categories) } };
+    }
   `],
   ['../src/services/businessHours/index.js', `
     export async function isWithinBusinessHours() { return { withinHours: true, verified: true }; }
@@ -100,6 +107,8 @@ function reset(status) {
   fixture.classifierUnavailable = false;
   fixture.classifierCalls = 0;
   fixture.transfers = [];
+  fixture.categories = [];
+  fixture.transferStatus = 200;
   fixture.owner = 'test-bot';
 }
 
@@ -289,11 +298,16 @@ test('an unconfirmed agent offer with a stale product marker is offered again be
 
 test('a confirmed contact offer runs intake and transfers once only after a valid submitted form', async () => {
   reset(null);
+  fixture.categories = [
+    { name: 'Invalid route', custom_object_fields: { group_id: 'not-a-group' } },
+    { name: 'Warranty Review', custom_object_fields: { group_id: '731042' } }
+  ];
   const { event } = await prepareAnswer(portalGuidance);
   await confirmHandoffReply(event, { messages: [{ id: 'delivered-contact-offer' }] });
   await acceptSuggestion();
   await confirmAgent();
   assert.equal(fixture.forms, 1);
+  assert.deepEqual(fixture.state.data.categories, [{ name: 'warranty_review', label: 'Warranty Review', groupId: '731042' }]);
   assert.equal(fixture.transfers.length, 0);
 
   const invalid = customerEvent('');
@@ -316,6 +330,8 @@ test('a confirmed contact offer runs intake and transfers once only after a vali
   assert.equal(fixture.transfers.length, 1);
   assert.equal(fixture.transfers[0].conversationId, 'test-conversation');
   assert.equal(fixture.transfers[0].metadata['dataCapture.systemField.requester.email'], 'customer@example.test');
+  assert.equal(fixture.transfers[0].metadata['dataCapture.systemField.group_id'], '731042');
+  assert.equal(fixture.transfers[0].metadata['dataCapture.systemField.groupId'], undefined);
   assert.equal(fixture.state.status, 'transferred');
   assert.equal(fixture.state.data.formData, undefined);
   await processMessageEvent(submission);
@@ -602,6 +618,80 @@ test('warranty verification requiring an agent offers consent without claiming c
   assert.equal(fixture.forms, 1);
   assert.equal(fixture.state.status, 'form_pending');
   assert.equal(fixture.transfers.length, 0);
+});
+
+test('generated warranty submission and review claims are replaced with the saved handoff status', async () => {
+  const guidance = 'Keep the receipt and product label for the reviewer.';
+  for (const claim of [
+    'Your warranty claim has been submitted for human review.',
+    'I’ve escalated your warranty claim for review.',
+    'Your warranty claim is **under review**.',
+    '**Warranty claim status:** Submitted.',
+    'Maine aapka warranty claim escalate kar diya hai.',
+    'आपका वारंटी दावा समीक्षा के लिए भेज दिया गया है।'
+  ]) {
+    reset(null);
+    const { message } = await prepareAnswer(guidance + ' ' + claim + ' No further action is needed.');
+    assert.equal(message.text, [guidance, customerMessages.handoffNotConfirmed, customerMessages.agentSuggestion].join('\n\n'));
+    assert.equal(message.quickReplies, undefined);
+    assert.equal(fixture.forms, 0);
+    assert.equal(fixture.transfers.length, 0);
+  }
+  reset('form_pending');
+  const { message } = await prepareAnswer('Your warranty claim has been submitted for human review.');
+  assert.equal(message.text, customerMessages.formReminder);
+  assert.equal(fixture.state.status, 'form_pending');
+});
+
+test('direct warranty status questions use the workflow without counting as consent', async () => {
+  reset('offer_pending');
+  fixture.state.data.offerStage = 'invitation';
+  await processMessageEvent(customerEvent('Has my warranty claim been submitted?'));
+  assert.match(fixture.sent.at(-1).text, /do not have a confirmed transfer/);
+  assert.equal(fixture.state.data.offerStage, 'invitation');
+  assert.equal(fixture.forms, 0);
+  assert.deepEqual(fixture.knowledge, []);
+
+  reset('form_pending');
+  await processMessageEvent(customerEvent('Mera warranty claim submit ho gaya?'));
+  assert.equal(fixture.sent.at(-1), customerMessages.formReminder);
+  assert.equal(fixture.transfers.length, 0);
+  assert.deepEqual(fixture.knowledge, []);
+  await processMessageEvent(customerEvent('Did you review my receipt?'));
+  assert.deepEqual(fixture.knowledge, ['Did you review my receipt?']);
+});
+
+test('a rejected or unconfirmed transfer cannot send the success reply', async () => {
+  for (const [httpStatus, expectedState, expectedReply] of [
+    [400, 'failed', customerMessages.handoffFailed],
+    [202, 'transfer_unknown', customerMessages.handoffUnknown]
+  ]) {
+    reset('form_pending');
+    fixture.transferStatus = httpStatus;
+    fixture.state.data.categories = [{ name: 'general', label: 'General support', groupId: null }];
+    const submission = customerEvent('');
+    submission.payload.message.quotedMessage = { message: { id: fixture.state.formMessageId } };
+    submission.payload.message.content = { type: 'formResponse', fields: [
+      { name: 'name', text: 'Test Customer' },
+      { name: 'email', email: 'customer@example.test' },
+      { name: 'category', select: [{ name: 'general' }] },
+      { name: 'description', text: 'Warranty review request.' }
+    ] };
+    await processMessageEvent(submission);
+    assert.equal(fixture.state.status, expectedState);
+    assert.equal(fixture.state.data.confirmedAt, undefined);
+    assert.ok(fixture.state.data.formData);
+    assert.deepEqual(fixture.sent, [expectedReply]);
+    assert.equal(fixture.transfers.length, 1);
+    assert.equal(fixture.transfers[0].metadata['dataCapture.systemField.group_id'], undefined);
+    if (expectedState === 'transfer_unknown') {
+      fixture.owner = 'agentWorkspace';
+      await processMessageEvent(customerEvent('Has my warranty claim been submitted?'));
+      assert.equal(fixture.state.status, 'transferred');
+      assert.equal(fixture.sent.at(-1), customerMessages.handoff);
+      assert.equal(fixture.transfers.length, 1, 'Ownership reconciliation must not repeat the transfer');
+    }
+  }
 });
 
 test('follow-up policy offers an agent follow-up and retains the external manufacturer identity', async () => {

@@ -14,7 +14,7 @@ test('a later human email cannot replace the outcome of an earlier completed AI 
   const sessions = detectMonitoringSessions(messages, gap);
   assert.equal(sessions.length,2);
   assert.deepEqual(sessions[0].messages.map(m=>m.id),['a','b']);
-  assert.equal(isEscalatedMonitoringSession(sessions[0],['escalated_to_agent']),false);
+  assert.equal(isEscalatedMonitoringSession(sessions[0]),false);
   assert.equal(isEscalatedMonitoringSession(sessions[1]),true);
   const input=buildMonitoringEvaluationInput({ticket:{id:1},session:sessions[0],ticketMessages:messages});
   assert.deepEqual(input.ticket_conversation.map(m=>m.id),['a','b']);

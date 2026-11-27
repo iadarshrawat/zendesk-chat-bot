@@ -1,5 +1,6 @@
 const FIELDS = ['model', 'manufacturerBrand', 'productDescription', 'serialNumber', 'manufactureDate', 'purchaseDate', 'retailer', 'orderNumber', 'issue', 'country', 'priorClaimReference'];
 const REQUIRED = ['model', 'issue', 'receipt', 'purchaseDate', 'retailer'];
+const RETAINED_UPLOADS = 12;
 const clean = (value, limit = 600) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 const display = value => clean(value).replace(/[<>\[\]`*\r\n]/g, ' ');
 
@@ -21,6 +22,21 @@ function comparableValue(field, value) {
   return text;
 }
 
+function retainedUploads(value) {
+  const uploads = Array.isArray(value) ? value.filter(file => file && typeof file === 'object') : [];
+  const latestReceipt = uploads.findLast(file => file.kind === 'receipt' && file.readable === true && !file.failure);
+  const recent = uploads.slice(-RETAINED_UPLOADS);
+  // Keep purchase proof after later photos push it out of the recent history.
+  if (latestReceipt && !recent.includes(latestReceipt)) recent[0] = latestReceipt;
+  return recent.map(file => ({
+    messageId: clean(file.messageId, 128), name: clean(file.name, 200),
+    uploadIndex: Number.isInteger(file.uploadIndex) && file.uploadIndex >= 0 ? file.uploadIndex : null,
+    kind: ['receipt', 'label', 'damage', 'other'].includes(file.kind) ? file.kind : 'other',
+    readable: file.readable === true && !file.failure, summary: clean(file.summary, 1200),
+    missingAreas: clean(file.missingAreas), failure: clean(file.failure, 100)
+  }));
+}
+
 export function normalizeWarranty(value = {}) {
   const details = {};
   for (const key of FIELDS) {
@@ -35,12 +51,7 @@ export function normalizeWarranty(value = {}) {
     unavailable: [...new Set((Array.isArray(value?.unavailable) ? value.unavailable : []).filter(key => REQUIRED.includes(key)))],
     conflicts: (Array.isArray(value?.conflicts) ? value.conflicts : []).filter(item => FIELDS.includes(item?.field))
       .slice(-10).map(item => ({ field: item.field, earlier: clean(item.earlier), current: clean(item.current) })),
-    uploads: (Array.isArray(value?.uploads) ? value.uploads : []).slice(-12).map(file => ({
-      messageId: clean(file.messageId, 128), name: clean(file.name, 200),
-      kind: ['receipt', 'label', 'damage', 'other'].includes(file.kind) ? file.kind : 'other',
-      readable: file.readable === true, summary: clean(file.summary, 1200),
-      missingAreas: clean(file.missingAreas), failure: clean(file.failure, 100)
-    }))
+    uploads: retainedUploads(value?.uploads)
   };
 }
 
@@ -52,8 +63,13 @@ export function mergeWarrantyEvidence(previous, extraction, { text, customerHist
   const quotedCustomerText = `${customerHistory}\n${text}`.toLowerCase();
   for (const file of files) {
     const observation = (Array.isArray(extraction.uploads) ? extraction.uploads : []).find(item => item?.index === file.index);
-    state.uploads = state.uploads.filter(item => item.messageId !== messageId || item.name !== file.name);
-    state.uploads.push({ messageId, name: file.name,
+    const sameFile = item => item.messageId === messageId &&
+      (item.uploadIndex === null ? item.name === file.name : item.uploadIndex === file.index);
+    // A retry of a previously inspected upload cannot erase readable proof.
+    if (state.uploads.some(item => sameFile(item) && item.kind === 'receipt' && item.readable) &&
+      (file.failure || observation?.kind !== 'receipt' || observation?.readable !== true)) continue;
+    state.uploads = state.uploads.filter(item => !sameFile(item));
+    state.uploads.push({ messageId, name: file.name, uploadIndex: file.index,
       kind: file.failure ? 'other' : observation?.kind,
       readable: !file.failure && observation?.readable === true,
       summary: !file.failure ? observation?.summary : '',

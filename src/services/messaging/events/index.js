@@ -16,6 +16,9 @@ import {
 import { formatCustomerReply } from '../../../common/messaging/replyFormat/index.js';
 import { prepareCustomerInput } from '../../warranty/index.js';
 import { contextualFallback } from '../../../common/messaging/fallback/index.js';
+import { getInboxDelivery } from '../../../common/messaging/delivery/index.js';
+import { hasMessageAttachment } from '../../../common/messaging/attachments/index.js';
+import { normalizeWarranty, warrantyCandidate } from '../../../common/messaging/warranty/index.js';
 
 const ignoreBestEffortFailure = () => undefined;
 
@@ -27,12 +30,14 @@ const ignoreBestEffortFailure = () => undefined;
  */
 export async function loadCustomerContext(event, conversationId) {
   getBrandFromWidgetId(event.payload.conversation.brandId);
-  return measureStage('turn.history_and_state', () =>
-    Promise.all([
+  return measureStage('turn.history_and_state', async () => {
+    let stateReadError;
+    const [history, state] = await Promise.all([
       getConversationHistory(conversationId, { beforeMessageId: event.payload.message.id }),
-      loadConversationState(conversationId)
-    ])
-  );
+      loadConversationState(conversationId, { onDegraded: error => { stateReadError = error; } })
+    ]);
+    return [history, state, stateReadError];
+  });
 }
 
 /**
@@ -103,6 +108,9 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
   const userId = message.author?.userId || null;
   let result;
   let state;
+  let intakeState;
+  let stateReadError;
+  let retryStateRead;
   let timeoutStage;
   let generationFailed = false;
   let partialResult = null;
@@ -145,13 +153,22 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
           // These reads are independent, so run them while the typing request is in flight.
           const prefetched = queueContext.preparedContext ? await queueContext.preparedContext : null;
           if (prefetched?.error) throw prefetched.error;
-          const [history, previousState] = prefetched ? prefetched.value : await loadCustomerContext(event, conversationId);
+          const [history, previousState, readError] = prefetched ? prefetched.value : await loadCustomerContext(event, conversationId);
 
           budget.check();
           logStage('turn.history_loaded', { historyChars: history.length });
           state = previousState;
+          stateReadError = readError;
+          if (readError && (hasMessageAttachment(message) || warrantyCandidate(messageBody, state))) {
+            retryStateRead = readError;
+            throw readError;
+          }
           const prepared = await prepareCustomerInput({ message, text: messageBody, history, state, brand });
+          budget.check();
           state = prepared.state;
+          if (state.warranty && JSON.stringify(state.warranty) !== JSON.stringify(normalizeWarranty(previousState.warranty))) {
+            intakeState = state;
+          }
           messageBody = prepared.question;
           result = prepared.result || await measureStage('rag.total', () =>
             generateReplyWithClaude(brand, history, messageBody, {
@@ -192,6 +209,15 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
   // Do not blindly retry an ambiguous POST failure: it may already be delivered.
   let messageDelivered = false;
   try {
+    if (retryStateRead) throw retryStateRead;
+    if (intakeState && !stateReadError) {
+      await getInboxDelivery()?.beforeStateWrite?.();
+      // Receipt evidence must survive even if Sunshine accepts the reply and
+      // the process exits before recording the rest of the turn.
+      await saveConversationState(conversationId, intakeState, {
+        timeoutMs: deliveryTimeout(RAG_CONFIG.conversation.stateSaveTimeoutMs ?? 1500)
+      });
+    }
     const outgoing = await prepareHandoffReply(event, result);
     const displayReply = measureSyncStage('turn.reply_format', () => formatCustomerReply(result.reply));
     const delivered = await sendSunshineMessage(
@@ -222,6 +248,7 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
       timeoutStage,
       ragElapsedMs: result.diagnostics?.elapsedMs,
       answerCalls: result.diagnostics?.answerCalls,
+      answerAuditCalls: result.diagnostics?.answerAuditCalls,
       citationRepairCalls: result.diagnostics?.citationRepairCalls,
       webSearchCalls: result.diagnostics?.webSearchCalls,
       webSearchUsed: result.diagnostics?.webSearchUsed,
@@ -241,7 +268,7 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
       // A failed log writer must not break an already delivered turn.
     }
 
-    if (state && result.plan) {
+    if (state && result.plan && !stateReadError) {
       stateSave = saveConversationState(conversationId, updateConversationState(state, messageBody, result.plan, result, message.id), {
         timeoutMs: deliveryTimeout(RAG_CONFIG.conversation.stateSaveTimeoutMs ?? 1500)
       }).catch(error => {

@@ -6,7 +6,7 @@
 flowchart TD
     Customer[Customer in Web Widget] --> Zendesk[Zendesk messaging]
     Zendesk --> Web[Express API and background loops]
-    Web --> Inbox[In-memory inbox]
+    Web --> Inbox[(SQL webhook inbox)]
     Inbox --> Worker[In-process inbox loop]
     Worker --> RAG[Knowledge and Claude]
     RAG --> Cosmos[(Cosmos knowledge)]
@@ -16,7 +16,7 @@ flowchart TD
     Monitor --> Tickets[Zendesk ticket conversations]
 ```
 
-The API acknowledges events after they enter the current process's bounded memory queue. It then wakes the inbox loop in the same `npm start` process. Queued events and recent duplicate IDs are lost on restart; another app instance has a separate queue. The monitoring loop runs independently. A unique event key deduplicates redeliveries while that key remains in memory.
+The API acknowledges supported events after SQL commits the batch. It wakes the local inbox loop, and other instances poll the same queue. A shared delivery key deduplicates redeliveries for 30 days after completion. A worker claims each event with a lease and records an attempt before sending a customer-visible reply. A crash before that step allows another worker to resume the event. An unconfirmed attempt stays quarantined for review.
 
 ## 2. New conversation and welcome
 
@@ -24,7 +24,7 @@ The API acknowledges events after they enter the current process's bounded memor
 flowchart TD
     A[conversation:create webhook] --> B{Secret and app ID valid?}
     B -- No --> C[Reject request]
-    B -- Yes --> D[Queue event in process memory]
+    B -- Yes --> D[Commit event to SQL and acknowledge]
     D --> E[Worker resolves brandId]
     E --> F{Known brand?}
     F -- Yes --> G[Send welcome through gateway]
@@ -50,7 +50,7 @@ flowchart TD
     K --> J
 ```
 
-The question path does not send a progress message. The original retrieval, evidence-label validation and citation audit remain. Greetings and basic information requests bypass the escalation classifier when the heuristic identifies them. The answer model still runs for conversational turns. A generation timeout sends one operational fallback; a failed Sunshine POST is tracked by the inbox.
+The answer model drafts the reply and a separate evidence audit checks its claims and link destinations. Missing requested links trigger document retrieval. Sunshine sends verified official links as buttons, and the app records acknowledged buttons for monitoring. A generation timeout uses the latest verified reply or a focused fallback.
 
 ## 4. Customer follow-up in the same conversation
 
@@ -67,11 +67,11 @@ flowchart TD
     H --> I[Send answer and save state]
 ```
 
-A follow-up such as “that did not work” can refer to a prior bot answer. Case state survives a web process restart. Customer-visible text is sent once per turn through the gateway.
+A follow-up such as “that did not work” can refer to a prior bot answer. Case state survives a web process restart. Warranty intake saves receipt observations before acknowledging them and keeps readable proof while newer photos rotate out of the recent upload list.
 
 ## 5. Agent handoff and after-hours form
 
-Durable state, context-aware acceptance, form validation, transfer reconciliation and latency are described in the single [Hinglish handoff guide](HANDOFF_FLOW.md).
+An agent request begins with a text invitation. The customer agrees, confirms with the button, then submits the latest form. The backend validates the form against the saved request and sends the selected category's configured group ID to Zendesk. It announces transfer after Zendesk confirms it or an ownership lookup verifies Agent Workspace. The warranty intake summary tells the customer when their details are ready for human review. See the [operations guide](OPERATIONS.md#inspect-and-recover).
 
 ## 6. Authenticated widget user
 
@@ -107,19 +107,23 @@ Use `--validate-only` first. Ingestion is an explicit CLI action, never a web re
 ```mermaid
 flowchart TD
     A[At startup, then at configured poll interval] --> B[Export tickets updated within configured lookback]
-    B --> C[Fetch each ticket conversation]
-    C --> D[Split at configured customer inactivity gap]
+    B --> K{Ticket already has a saved escalation?}
+    K -- Yes --> L[Skip without fetching its chat]
+    K -- No --> C[Fetch ticket conversation and confirmed transfers]
+    C --> F{Escalation detected?}
+    F -- Yes --> G[Save one final escalated entry immediately]
+    G --> M[Exclude the whole ticket permanently]
+    F -- No --> D[Split at configured customer inactivity gap]
     D --> E{Session due and not completed?}
-    E -- No --> A
-    E -- Yes --> F{Human handled it?}
-    F -- Yes --> G[Mark escalated]
-    F -- No --> H[Score with chat through target session]
-    G --> I[Save full SQL evaluation]
+    E -- No --> N[Wait for another poll]
+    E -- Yes --> H[Score with chat through target session]
     H --> I
-    I --> J[(SQL Server session metadata in same transaction)]
+    I[Save full SQL evaluation] --> J[(SQL Server session metadata in same transaction)]
 ```
 
-A customer return before `MONITOR_SESSION_IDLE_HOURS` extends the current session. A return at or after that gap creates another session, even in the same ticket. The default gap is two hours and the default `MONITOR_LOOKBACK_HOURS` is five hours. `MONITOR_POLL_INTERVAL_MINUTES` controls polling, with a five-minute default. The evaluator sees the full earlier conversation through the target session, never future outcomes. A unique SQL session ID and an atomic evaluation/completion transaction prevent repeated LLM scoring. A complete, relevant answer is sufficient for satisfied without acknowledgement; silence alone is not. Only tickets updated within the configured lookback enter a poll.
+A customer return before `MONITOR_SESSION_IDLE_HOURS` extends the current session. While the ticket has never escalated, a return at or after that gap creates another session in the same ticket. The default gap is two hours and the default `MONITOR_LOOKBACK_HOURS` is five hours. `MONITOR_POLL_INTERVAL_MINUTES` controls polling, with a five-minute default. The evaluator sees the full earlier conversation through the target session, never future outcomes. A unique SQL session ID and an atomic evaluation/completion transaction prevent repeated LLM scoring. A complete, relevant answer is sufficient for satisfied without acknowledgement; silence alone is not. Only tickets updated within the configured lookback enter a poll.
+
+A public agent reply or confirmed transfer ends monitoring permanently for that ticket. A ticket tag or bot message can indicate an attempted escalation. The detecting poll requires transfer or human-agent evidence to write or correct one final `escalated` entry without an inactivity wait or Claude calls. Future polls check the existing SQL escalation outcome before requesting conversation logs, so the exclusion persists after restart, tag removal or reopening. Saved historical escalation rows receive the same exclusion.
 
 ## 9. Report and failure recovery
 

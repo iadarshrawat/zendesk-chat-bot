@@ -69,5 +69,5 @@ export function passConversationControl(client, conversationId, metadata) {
  * @returns {void} Sets the existing deliveryUncertain flag on the error.
  */
 export function markDeliveryUncertain(error) {
-  error.deliveryUncertain = !error.response || error.response.status >= 500;
+  error.deliveryUncertain = !error.response || error.response.status === 408 || error.response.status >= 500;
 }

@@ -5,6 +5,8 @@ import { SESSION_GAP_MS, monitoringIssueType } from '../../../common/monitoring/
 import { CUSTOMER_INTENT_INSTRUCTIONS, customerIntent, groundCustomerIntent } from '../../../common/monitoring/intent/index.js';
 import { logStage, safeErrorMetadata } from '../../../common/utils/timingLogger/index.js';
 import { isEscalatedMonitoringSession, monitoringSessionId } from '../sessions/index.js';
+import { resolveDocumentRequest } from '../../../common/rag/documentRequest/index.js';
+import { customerLinkMessage } from '../../../common/messaging/officialLinks/index.js';
 
 const SATISFACTION_SCORES = ['satisfied', 'neutral', 'unsatisfied'];
 const CONFIDENCE_LEVELS = ['high', 'medium', 'low'];
@@ -55,6 +57,13 @@ the supported next service step can satisfy a request for what to do next; do no
 diagnosis or self-service repair. A grounded answer acknowledging a limitation can still be useful.
 Conversely, a request to actually submit a claim, obtain a particular document, check a private order,
 or connect to a human is not completed merely by explaining the process or offering a form.
+For a requested link, document, manual or safety sheet, require an actual applicable link_buttons
+destination, an official inline link, a matching file attachment, or the customer's clear
+confirmation of receipt. A label or promise in text does not establish delivery. Check the
+destination/filename against the requested model and document type. An unrelated button is not
+completion. Questions about the contents of a document can be satisfied by an answer in text.
+Do not credit a claimed submission, escalation, approval or human review just because the bot says
+it happened. Verified transfers are handled by the application outside this model's scoring.
 Requests for essential intake details alone remain neutral. A handoff invitation is not a transfer.
 Do not penalize the lack of an estimated wait time or private account access when neither is needed
 to answer the customer's question. Failed image access, repeated questions for already supplied
@@ -83,8 +92,28 @@ function formatEvaluationMessage(message) {
     id: message.id,
     timestamp: toIsoString(message.at),
     speaker: message.speaker,
-    text: message.text
+    text: message.text,
+    ...(message.linkButtons?.length && { link_buttons: message.linkButtons }),
+    ...(message.fileAttachments?.length && { file_attachments: message.fileAttachments })
   };
+}
+
+function documentDeliveryVerified(session) {
+  let pendingDocument = false;
+  let history = '';
+  for (const message of session.messages) {
+    if (message.speaker === 'Customer') {
+      const confirmsReceipt = /\b(?:i (?:got|received|downloaded|opened|found)|thank you for (?:sending|sharing))\b.{0,30}\b(?:manual|sds|sheet|document|pdf|link)\b/i.test(message.text);
+      if (confirmsReceipt) pendingDocument = false;
+      else if (resolveDocumentRequest(message.text, {}, { history }) !== 'none') pendingDocument = true;
+    }
+    if (pendingDocument && message.speaker === 'Bot' && (
+      message.linkButtons?.length || message.fileAttachments?.length ||
+      customerLinkMessage(message.text, 'mr-brand').links.length
+    )) pendingDocument = false;
+    history = `${history}\n${message.speaker}: ${message.text}`.slice(-4000);
+  }
+  return !pendingDocument;
 }
 
 /**
@@ -130,6 +159,12 @@ export async function evaluateWithClaude(context) {
       .join('\n') || '';
 
   const evaluation = parseMonitoringEvaluation(raw);
+  if (evaluation.customer_satisfaction === 'satisfied' && !documentDeliveryVerified(context.session)) {
+    evaluation.customer_satisfaction = 'neutral';
+    evaluation.confidence = 'medium';
+    evaluation.follow_up_required = true;
+    evaluation.reason = 'Delivery of the requested link or document could not be verified.';
+  }
   try { groundCustomerIntent(evaluation.customer_intent, context); }
   catch (error) {
     if (error.code !== 'MONITORING_INVALID_INTENT') throw error;
@@ -187,16 +222,16 @@ export function parseMonitoringEvaluation(raw) {
 }
 
 /**
- * Build the fixed evaluation used after a human-agent handoff.
+ * Build the final ticket outcome used after a human-agent handoff.
  * @returns {Object} The escalated score, flags, confidence, and reason.
  */
-function escalatedEvaluation() {
+export function escalatedEvaluation() {
   return {
     customer_satisfaction: 'escalated',
     human_required: true,
     follow_up_required: true,
     confidence: 'high',
-    reason: 'Conversation was handed to a human agent; automated scoring was skipped.',
+    reason: 'Ticket was escalated to a human agent; AI monitoring is permanently stopped.',
     key_issue: null
   };
 }
@@ -220,7 +255,7 @@ function noBotEvaluation() {
  * @returns {Promise<Object>} The existing skipped or model-generated session evaluation.
  */
 export async function evaluateSession(ticket, session, messages) {
-  if (isEscalatedMonitoringSession(session, ticket.tags || [])) {
+  if (isEscalatedMonitoringSession(session)) {
     return escalatedEvaluation();
   }
 
@@ -255,7 +290,7 @@ export function sessionEvaluationRecord(ticket, session, evaluation, now) {
     last_customer_at: toIsoString(session.lastCustomerAt),
     first_message_id: String(session.firstMessageId),
     message_count: session.messages.length,
-    evaluation_due_at: toIsoString(session.lastCustomerAt + SESSION_GAP_MS),
+    evaluation_due_at: toIsoString(Math.max(session.startedAt, session.lastCustomerAt + SESSION_GAP_MS)),
     report_date: evaluatedAt.slice(0, 10),
     csat_score: evaluation.customer_satisfaction,
     reason: truncate(evaluation.reason, 4000),

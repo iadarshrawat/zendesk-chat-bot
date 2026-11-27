@@ -31,6 +31,7 @@ export const customerMessages = Object.freeze({
   handoffFailed: 'The transfer did not complete. Your submitted details are saved. Say “try again” to retry, or cancel the agent request.',
   handoffUnknown:
     'I cannot confirm the transfer status right now. I have not confirmed that an agent has joined. Please ask for a status update rather than submitting another request.',
+  handoffNotConfirmed: 'I do not have a confirmed transfer to the support team for this request.',
   handoffUnavailable:
     'I cannot verify your agent-request status right now. I have not confirmed a new submission or transfer. Please try again shortly.',
   handoffCancelled: 'Your pending agent request is cancelled. What else can I help you with?',

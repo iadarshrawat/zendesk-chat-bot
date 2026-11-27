@@ -124,12 +124,49 @@ const handoffTransfers = {
   indexes: { idx_bot_handoff_source: ['source_message_id'], idx_bot_handoff_form: ['form_message_id'] },
   requiredChecks: ['CK_bot_handoff_transfers_mode', 'CK_bot_handoff_transfers_message']
 };
+const messagingTables = {
+  bot_webhook_inbox: {
+    columns: {
+      sequence_id: { type: 'bigint', nullable: false, identity: true },
+      event_id: { type: 'char', maxLength: 64, nullable: false },
+      conversation_id: { type: 'nvarchar', maxLength: 256, nullable: false },
+      event_type: { type: 'varchar', maxLength: 32, nullable: false },
+      payload_json: { type: 'nvarchar', maxLength: -1, nullable: true },
+      status: { type: 'varchar', maxLength: 24, nullable: false },
+      attempts: { type: 'int', nullable: false },
+      available_at: { type: 'datetime2', scale: 3, nullable: false },
+      lease_until: { type: 'datetime2', scale: 3, nullable: true },
+      locked_by: { type: 'nvarchar', maxLength: 256, nullable: true },
+      delivery_started: { type: 'bit', nullable: false },
+      created_at: { type: 'datetime2', scale: 3, nullable: false },
+      completed_at: { type: 'datetime2', scale: 3, nullable: true }
+    },
+    primaryKey: ['event_id'],
+    indexes: {
+      idx_bot_inbox_ready: ['status', 'sequence_id'],
+      idx_bot_inbox_conversation: ['conversation_id', 'sequence_id'],
+      idx_bot_inbox_completed: ['completed_at']
+    },
+    requiredChecks: ['CK_bot_webhook_inbox_status', 'CK_bot_webhook_inbox_lease']
+  },
+  bot_message_link_deliveries: {
+    columns: {
+      message_id: { type: 'nvarchar', maxLength: 256, nullable: false },
+      links_json: { type: 'nvarchar', maxLength: -1, nullable: false },
+      created_at: { type: 'datetime2', scale: 3, nullable: false }
+    },
+    primaryKey: ['message_id'],
+    indexes: {},
+    jsonColumn: 'links_json'
+  }
+};
 const tableDefinitions = Object.freeze({
   ...coreTables,
   bot_monitor_evaluations: monitoringEvaluations,
   bot_monitor_intents: monitoringIntents,
   bot_conversation_handoffs: conversationHandoffs,
-  bot_handoff_transfers: handoffTransfers
+  bot_handoff_transfers: handoffTransfers,
+  ...messagingTables
 });
 const coreTableNames = Object.freeze([...Object.keys(coreTables), 'bot_monitor_evaluations']);
 
@@ -382,8 +419,8 @@ function describeColumnMismatch(tableName, columns, expectedColumns) {
     if (booleanValue(column.is_nullable) !== expected.nullable) {
       return `${tableName}.${column.column_name} has unexpected nullability`;
     }
-    if (booleanValue(column.is_identity) || booleanValue(column.is_computed)) {
-      return `${tableName}.${column.column_name} must not be an identity or computed column`;
+    if (booleanValue(column.is_identity) !== Boolean(expected.identity) || booleanValue(column.is_computed)) {
+      return `${tableName}.${column.column_name} has unexpected identity or computed column settings`;
     }
   }
 
@@ -779,4 +816,29 @@ export async function applyHandoffTransferSchema(db, requestedSchema) {
   const template = await readFile(new URL('../../../migrations/006_handoff_transfers.sql', import.meta.url), 'utf8');
   await db.request().batch(renderSchemaTemplate(template, schemaName));
   await verifyCoreSchema(db, schemaName);
+}
+
+/** Verify queue and link-evidence storage before accepting any messages. */
+export async function verifyMessagingSchema(db, requestedSchema) {
+  const schemaName = databaseSchema(requestedSchema);
+  for (const [name, definition] of Object.entries(messagingTables)) {
+    if (!(await tableExists(db, schemaName, name))) {
+      throw schemaError('SQLSERVER_MISSING_TABLE', `Missing SQL Server table ${sqlTable(name, schemaName)}; run db:migrate`);
+    }
+    await verifyTableDefinition(db, schemaName, name, definition);
+  }
+}
+
+/** Create only the missing messaging tables during the explicit migration. */
+export async function applyMessagingSchema(db, requestedSchema) {
+  const schemaName = databaseSchema(requestedSchema);
+  await verifyCoreSchema(db, schemaName);
+  for (const [name, definition] of Object.entries(messagingTables)) {
+    if (await tableExists(db, schemaName, name)) {
+      await verifyTableDefinition(db, schemaName, name, definition);
+    }
+  }
+  const template = await readFile(new URL('../../../migrations/007_durable_messaging.sql', import.meta.url), 'utf8');
+  await db.request().batch(renderSchemaTemplate(template, schemaName));
+  await verifyMessagingSchema(db, schemaName);
 }

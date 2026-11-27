@@ -76,7 +76,7 @@ const modules = new Map([
     export async function passConversationControl(client, id, metadata) {
       globalThis.missingAccessoryFixture.transfers.push({ id, metadata });
       globalThis.missingAccessoryFixture.owner = 'agentWorkspace';
-      return {};
+      return { status: 200 };
     }
     export async function fetchSunshineConversation(client, id) {
       return { data: { conversation: { id, activeSwitchboardIntegration: globalThis.missingAccessoryFixture.owner } } };

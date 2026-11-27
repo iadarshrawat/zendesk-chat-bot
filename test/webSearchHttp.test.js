@@ -20,15 +20,20 @@ test('production reply pipeline through Claude SDK against HTTP simulation', { s
       import { normalizeQueryPlan } from ${JSON.stringify(queryPlanUrl)};
       export async function retrieveKnowledge({ question, conversationState }) {
         const exposure = question.includes('scenario:exposure-content');
-        const local = exposure || question.includes('scenario:local-success') || question.includes('scenario:answer-stray-customer');
+        const local = exposure || /scenario:(?:local-success|answer-stray-customer|wrong-fact|audit-unavailable|missing-manual-button|wrong-manual-type)/.test(question);
+        const localEvidence = question.includes('scenario:wrong-fact') ? 'The Example Model 100 fan has three speeds.'
+          : question.includes('scenario:wrong-manual-type') ? 'This is a product page only, with no manual: https://manufacturer.example.com/products/tropic-breeze'
+          : question.includes('scenario:missing-manual-button') ? 'Example Model 100 manual: https://manufacturer.example.com/manuals/example-model-100.pdf'
+          : 'Example product: a dry air and fabric deodorizer.';
         return {
           plan: exposure ? normalizeQueryPlan({ intent: 'knowledge', turnType: 'follow_up',
             semanticQuery: 'Find a public SDS URL for CZ499R', documentRequest: 'safety_data_sheet',
             filters: { productName: 'CZ499R' } }, question, { conversationState })
-            : { intent: 'knowledge', turnType: 'question', semanticQuery: question, filters: {}, requestedConstraints: [] },
+            : { intent: 'knowledge', turnType: question.includes('scenario:conversation-claim') ? 'conversation' : 'question',
+              semanticQuery: question, filters: {}, requestedConstraints: [] },
           sources: local ? [{ label: 'SOURCE 1', type: 'document', sourceName: 'Local document' }] : [],
           context: exposure ? 'Synthetic warning: chemical names are listed, but product-specific exposure conditions are not described.'
-            : local ? 'Local product evidence' : '', dynamicEvidenceText: '',
+            : local ? localEvidence : '', dynamicEvidenceText: '',
           products: [], chunks: [], errors: [], hasResults: local, recoveryAttempted: false
         };
       }
@@ -48,29 +53,34 @@ test('production reply pipeline through Claude SDK against HTTP simulation', { s
     const result = await generateReplyWithClaude('Mr Brand', 'Private customer conversation',
       `${question} scenario:${scenario}`, { detailed: true, ...options });
     const requests = await (await fetch(control)).json();
-    return { result, requests, searches: requests.filter(request => request.research) };
+    return { result, requests, searches: requests.filter(request => request.research), audits: requests.filter(request => request.audit) };
   }
   await t.test('RAG miss performs real SDK search and keeps sources out of the customer reply', async () => {
-    const { result, requests, searches } = await run('success');
+    const { result, requests, searches, audits } = await run('success');
     assert.equal(result.status, 'answered');
     assert.equal(result.reply, 'Example product: a dry air and fabric deodorizer.');
     assert.deepEqual(result.sourceLabels, ['SOURCE 1']);
     assert.ok(!result.reply.includes('https://'));
-    assert.equal(requests.length, 3);
+    assert.equal(requests.length, 5);
+    assert.equal(audits.length, 2);
     assert.equal(searches.length, 1);
     assert.equal(Object.hasOwn(searches[0].body.tools[0], 'allowed_domains'), false);
     assert.ok(!JSON.stringify(searches[0].body).includes('Private customer conversation'));
-    const answerContext = JSON.parse(requests.at(-1).body.messages[0].content);
+    const answerRequest = requests.filter(request => !request.research && !request.audit).at(-1);
+    const answerContext = JSON.parse(answerRequest.body.messages[0].content);
     assert.ok(answerContext.retrieval.evidence.includes('PUBLIC WEB RESEARCH'));
     assert.deepEqual(answerContext.retrieval.allowedSourceLabels, ['SOURCE 1']);
-    assert.ok(requests.at(-1).body.system[0].text.includes('more than ten product/manufacturer brands'));
-    assert.ok(requests.at(-1).body.system[0].text.includes('Do not add a Sources/References section'));
+    assert.ok(answerRequest.body.system[0].text.includes('more than ten product/manufacturer brands'));
+    assert.ok(answerRequest.body.system[0].text.includes('Do not add a Sources/References section'));
   });
   await t.test('requested manuals still return the applicable public document link', async () => {
-    const { result, searches } = await run('manual', 'Please give me the Example Model 100 manual.');
+    const { result, searches, audits } = await run('manual', 'Please give me the Example Model 100 manual.');
     assert.equal(result.status, 'answered');
     assert.equal(searches.length, 1);
     assert.equal(result.reply, 'Here is the [instruction manual](https://manufacturer.example.com/manuals/example-model-100.pdf).');
+    const verification = JSON.parse(audits.at(-1).body.messages[0].content);
+    assert.equal(verification.requestedDocument, 'manual');
+    assert.deepEqual(verification.linkButtons, result.deliveredLinks);
     assert.ok(!result.reply.includes('Sources:'));
   });
   await t.test('an exposure follow-up researches the actual question instead of an invented document request', async () => {
@@ -87,18 +97,18 @@ test('production reply pipeline through Claude SDK against HTTP simulation', { s
     assert.equal(research.requestedDocument, 'none');
     assert.ok(research.resolvedQuestion.includes('How and when am I exposed to the chemicals?'));
     assert.ok(!research.resolvedQuestion.includes('Find a public SDS URL'));
-    assert.equal(requests.length, 3);
+    assert.equal(requests.length, 5);
     assert.equal(result.reply, 'The supplied warning does not establish product-specific exposure conditions.');
     assert.ok(!result.reply.includes('requested document'));
   });
   await t.test('a manual clarification loop becomes a real lookup for the product already supplied', async () => {
-    const productReference = 'TROPIC BREEZE DRY AIR & FABRIC DEODORIZER';
+    const productReference = 'Example Model 100';
     const { result, searches, requests } = await run('manual-clarify-loop', 'can you provide manual', {
       conversationState: { productReference, requestedDocument: 'manual' }
     });
     assert.equal(result.status, 'answered');
     assert.equal(searches.length, 1);
-    assert.equal(requests.length, 3);
+    assert.equal(requests.length, 5);
     assert.equal(result.pendingQuestion, null);
     assert.ok(result.reply.includes('[instruction manual]('));
     const research = JSON.parse(searches[0].body.messages[0].content);
@@ -109,7 +119,7 @@ test('production reply pipeline through Claude SDK against HTTP simulation', { s
     for (const scenario of ['local-success', 'clarify']) {
       const { searches, requests, result } = await run(scenario);
       assert.equal(searches.length, 0);
-      assert.equal(requests.length, 1);
+      assert.equal(requests.length, 2);
       assert.equal(result.status, scenario === 'clarify' ? 'clarify' : 'answered');
     }
   });
@@ -119,7 +129,7 @@ test('production reply pipeline through Claude SDK against HTTP simulation', { s
       assert.equal(result.status, 'answered');
       assert.equal(searches.length, 1);
       assert.equal(result.diagnostics.webSearchUsed, true);
-      assert.equal(requests.length, scenario === 'missing-pending' ? 3 : 4);
+      assert.equal(requests.length, scenario === 'missing-pending' ? 5 : 7);
       assert.ok(requests.every(request => request.body.messages.length === 1));
     }
   });
@@ -127,18 +137,18 @@ test('production reply pipeline through Claude SDK against HTTP simulation', { s
     const answered = await run('answer-stray-customer');
     assert.equal(answered.result.status, 'answered');
     assert.equal(answered.result.informationNeeded, 'none');
-    assert.equal(answered.requests.length, 1);
+    assert.equal(answered.requests.length, 2);
     const clarified = await run('clarify-missing-pending');
     assert.equal(clarified.result.status, 'clarify');
     assert.equal(clarified.result.pendingQuestion, clarified.result.reply);
-    assert.equal(clarified.requests.length, 1);
+    assert.equal(clarified.requests.length, 2);
   });
   await t.test('HTTP 429 and HTTP 200 tool errors/empty results preserve the existing fallback', async () => {
     for (const scenario of ['rate-limit', 'tool-error', 'no-results']) {
       const { result, requests, searches } = await run(scenario);
       assert.equal(result.status, 'insufficient');
       assert.equal(searches.length, 1);
-      assert.equal(requests.length, 2);
+      assert.equal(requests.length, 3);
       assert.ok(!result.reply.includes('Sources:'));
     }
   });
@@ -157,5 +167,37 @@ test('production reply pipeline through Claude SDK against HTTP simulation', { s
     assert.equal(result.status, 'insufficient');
     assert.ok(!result.reply.includes('manufacturer.example.com'));
     RAG_CONFIG.webSearch.allowedDomains = [];
+  });
+  await t.test('a citation with the wrong fact is rejected before the corrected answer is sent', async () => {
+    const { result, searches, audits } = await run('wrong-fact', 'How many speeds does the Example Model 100 fan have?');
+    assert.equal(searches.length, 1);
+    assert.equal(audits.length, 2);
+    const wrongAnswer = JSON.parse(audits[0].body.messages[0].content);
+    assert.match(wrongAnswer.previousReply, /seven speeds/);
+    assert.match(wrongAnswer.evidence, /three speeds/);
+    assert.deepEqual(wrongAnswer.previouslyAcceptedLabels, ['SOURCE 1']);
+    assert.equal(result.reply, 'The fan has three speeds.');
+  });
+  await t.test('an unsupported conversation claim and an unavailable verifier both fall back safely', async () => {
+    for (const [scenario, question] of [['conversation-claim', 'Hello.'], ['audit-unavailable', 'Tell me about this item.']]) {
+      const { result, searches, audits } = await run(scenario, question);
+      assert.equal(result.status, 'insufficient');
+      assert.equal(searches.length, 0);
+      assert.equal(audits.length, 1);
+      assert.doesNotMatch(result.reply, /covers all repairs|deodorizer/);
+      if (scenario === 'audit-unavailable') assert.equal(result.validationReason, 'answer_audit_unavailable');
+    }
+  });
+  await t.test('a missing button or a product page masquerading as a manual triggers focused document recovery', async () => {
+    for (const scenario of ['missing-manual-button', 'wrong-manual-type']) {
+      const { result, searches, audits } = await run(scenario, 'Please send the Example Model 100 manual.');
+      assert.equal(result.status, 'answered');
+      assert.equal(searches.length, 1);
+      assert.equal(audits.length, scenario === 'missing-manual-button' ? 1 : 2);
+      const verification = JSON.parse(audits.at(-1).body.messages[0].content);
+      assert.equal(verification.requestedDocument, 'manual');
+      assert.deepEqual(verification.linkButtons.map(button => button.uri), ['https://manufacturer.example.com/manuals/example-model-100.pdf']);
+      assert.doesNotMatch(result.reply, /products\/tropic-breeze/);
+    }
   });
 });

@@ -17,15 +17,38 @@ fixture.prepare=async args=>prepareCustomerInput(args,{download:async()=>photo,e
 globalThis.warrantyFlowFixture=fixture;
 const modules=new Map([
   ['../src/services/warranty/index.js',`export async function prepareCustomerInput(args){return globalThis.warrantyFlowFixture.prepare(args);}`],
-  ['../src/models/conversationState/index.js',`export async function loadConversationState(){return structuredClone(globalThis.warrantyFlowFixture.caseState);} export async function saveConversationState(id,state){globalThis.warrantyFlowFixture.caseState=structuredClone(state);}`],
+  ['../src/models/conversationState/index.js',`
+    export async function loadConversationState(id, {onDegraded} = {}) {
+      const f = globalThis.warrantyFlowFixture;
+      if (f.failRead) { onDegraded?.(new Error('Synthetic state read outage')); return {}; }
+      return structuredClone(f.caseState);
+    }
+    export async function saveConversationState(id, state) {
+      const f = globalThis.warrantyFlowFixture;
+      if (f.failSave) throw new Error('Synthetic state write outage');
+      f.caseState = structuredClone(state);
+    }`],
   ['../src/models/handoff/index.js',`export async function loadHandoff(){return structuredClone(globalThis.warrantyFlowFixture.handoff);} export async function saveHandoff(previous,next){const state={...next,revision:(previous?.revision||0)+1};globalThis.warrantyFlowFixture.handoff=structuredClone(state);return state;}`],
-  ['../src/services/messaging/messages/index.js',`export async function getConversationHistory(){return '';} export async function sendTypingIndicator(){} export async function sendSunshineMessage(id,message){const f=globalThis.warrantyFlowFixture;f.sent.push(message);return {messages:[{id:'reply-'+f.sent.length}]};} export async function sendSunshineForm(id,fields){const f=globalThis.warrantyFlowFixture;f.forms.push(fields);return {messages:[{id:'form-'+f.forms.length}]};}`],
+  ['../src/services/messaging/messages/index.js',`
+    export async function getConversationHistory(){return '';}
+    export async function sendTypingIndicator(){}
+    export async function sendSunshineMessage(id,message){
+      const f=globalThis.warrantyFlowFixture;
+      f.proofAtSend = structuredClone(f.caseState.warranty?.uploads || []);
+      f.sent.push(message);
+      return {messages:[{id:'reply-'+f.sent.length}]};
+    }
+    export async function sendSunshineForm(id,fields){
+      const f=globalThis.warrantyFlowFixture;
+      f.forms.push(fields);
+      return {messages:[{id:'form-'+f.forms.length}]};
+    }`],
   ['../src/services/rag/replies/index.js',`export function getBrandFromWidgetId(){return 'Mr Brand';} export async function generateReplyWithClaude(){return {status:'conversation',reply:'A human reviews your receipt and product details before deciding the claim. Your prepared details are still available.',pendingQuestion:null,informationNeeded:'none',offerAgent:false,plan:{filters:{},topicChanged:false}};}`],
   ['../src/services/escalation/intent/index.js',`export async function wantsHumanSupport(){return false;}`],
   ['../src/api/zendesk/client/index.js',`export async function createZendeskClient(){return {};}`],
   ['../src/api/zendesk/customObjects/index.js',`export async function fetchEscalationCategories(){return {data:{custom_object_records:[]}};}`],
   ['../src/api/sunshine/client/index.js',`export function createSunshineClient(){return {};}`],
-  ['../src/api/sunshine/conversations/index.js',`export async function passConversationControl(client,id,metadata){const f=globalThis.warrantyFlowFixture;f.transfers.push({id,metadata});f.owner='agentWorkspace';return {};} export async function fetchSunshineConversation(client,id){return {data:{conversation:{id,activeSwitchboardIntegration:globalThis.warrantyFlowFixture.owner}}};}`],
+  ['../src/api/sunshine/conversations/index.js',`export async function passConversationControl(client,id,metadata){const f=globalThis.warrantyFlowFixture;f.transfers.push({id,metadata});f.owner='agentWorkspace';return { status: 200 };} export async function fetchSunshineConversation(client,id){return {data:{conversation:{id,activeSwitchboardIntegration:globalThis.warrantyFlowFixture.owner}}};}`],
   ['../src/services/businessHours/index.js',`export async function isWithinBusinessHours(){return {withinHours:true,verified:true};}`]
 ].map(([path,source])=>[new URL(path,import.meta.url).href,source]));
 const hooks=registerHooks({load(url,context,next){return modules.has(url)?{format:'module',shortCircuit:true,source:modules.get(url)}:next(url,context);}});
@@ -41,9 +64,11 @@ test('claim, image-only receipt, additional warranty question and confirmed form
   assert.match(fixture.sent.at(-1).text,/receipt/);
   await processMessageEvent(event('',true));
   assert.equal(fixture.caseState.warranty.status,'ready_for_review');
+  assert.ok(fixture.proofAtSend.some(file => file.kind === 'receipt' && file.readable));
   assert.equal(fixture.handoff.status,'offer_pending');
   assert.match(fixture.sent.at(-1).text,/EX100/);
   assert.match(fixture.sent.at(-1).text,/human must review/i);
+  assert.match(fixture.sent.at(-1).text,/has not yet been submitted or approved/i);
   assert.equal(fixture.forms.length,0);
   await processMessageEvent(event('What happens during the warranty review?'));
   assert.match(fixture.sent.at(-1).text,/human reviews/i);
@@ -63,4 +88,22 @@ test('claim, image-only receipt, additional warranty question and confirmed form
   await processMessageEvent(submission);
   assert.equal(fixture.transfers.length,1);
   assert.equal(fixture.handoff.status,'transferred');
+});
+
+test('a warranty upload retries when state is unavailable and acknowledges only persisted receipt evidence',async()=>{
+  Object.assign(fixture,{caseState:{},handoff:null,sent:[],forms:[],transfers:[],owner:'test-bot'});
+  await processMessageEvent(event('I want a warranty claim for EX100. It does not heat.'));
+  const receipt=event('',true);
+  fixture.failRead=true;
+  await assert.rejects(processMessageEvent(receipt),/Synthetic state read outage/);
+  fixture.failRead=false;
+  fixture.failSave=true;
+  await assert.rejects(processMessageEvent(receipt),/Synthetic state write outage/);
+  assert.equal(fixture.sent.length,1);
+  assert.equal(fixture.handoff,null);
+  fixture.failSave=false;
+  await processMessageEvent(receipt);
+  assert.equal(fixture.sent.length,2);
+  assert.match(fixture.sent.at(-1).text,/received for human verification/);
+  assert.ok(fixture.proofAtSend.some(file=>file.readable && file.messageId===receipt.payload.message.id));
 });
