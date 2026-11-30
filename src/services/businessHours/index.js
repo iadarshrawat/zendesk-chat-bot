@@ -1,12 +1,15 @@
 import { createZendeskClient } from '../../api/zendesk/client/index.js';
 import { fetchTimeZones, fetchBusinessHoursSchedule, fetchDynamicContentItem } from '../../api/zendesk/businessHours/index.js';
-import { logStage, measureStage } from '../../common/utils/timingLogger/index.js';
+import { logStage, measureStage, safeErrorMetadata } from '../../common/utils/timingLogger/index.js';
+import { getResponseBudget, runWithDeadline } from '../../common/utils/responseBudget/index.js';
 import { customerMessages } from '../../lib/message/index.js';
 
 const DYNAMIC_CONTENT_ITEM_ID = process.env.ZENDESK_SCHEDULE_DYNAMIC_CONTENT_ID || process.env.DYNAMIC_CONTENT_ITEM_ID;
 const BUSINESS_HOURS_SCHEDULE_ID = process.env.ZENDESK_BUSINESS_HOURS_SCHEDULE_ID;
 const MINUTES_PER_DAY = 24 * 60;
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MINUTES_PER_WEEK = WEEKDAYS.length * MINUTES_PER_DAY;
+const SCHEDULE_REPLY_TIMEOUT_MS = 5_000;
 
 // Cache the Zendesk time_zone name -> IANA name lookup (from /time_zones.json)
 // so we don't hit that endpoint on every single business-hours check.
@@ -42,24 +45,83 @@ async function resolveIanaTimeZone(zendeskTimeZoneName) {
 
 /**
  * Read the configured Zendesk schedule and require its existing intervals.
+ * @param {Object} options - Optional cancellation signal and request timeout.
  * @returns {Promise<Object>} The schedule; rejects for missing configuration or empty intervals.
  */
-async function getBusinessHoursSchedule() {
-  const client = await createZendeskClient();
+async function getBusinessHoursSchedule(options = {}) {
   const scheduleId = BUSINESS_HOURS_SCHEDULE_ID;
-
   if (!scheduleId) {
     throw new Error('Zendesk Business Hours schedule ID is not configured');
   }
 
-  const { data } = await measureStage('zendesk.business_hours_schedule', () => fetchBusinessHoursSchedule(client, scheduleId));
+  const client = await createZendeskClient(options);
+  options.signal?.throwIfAborted();
+  const { data } = await measureStage('zendesk.business_hours_schedule', () => fetchBusinessHoursSchedule(client, scheduleId, options));
   const schedule = data?.schedule;
-
-  if (!schedule?.intervals?.length) {
-    throw new Error(`Business Hours schedule ${scheduleId} not found or has no intervals`);
+  if (typeof schedule?.time_zone !== 'string' || !schedule.time_zone.trim() ||
+    !Array.isArray(schedule.intervals) || !schedule.intervals.length) {
+    throw new Error('Zendesk business-hours schedule is missing a time zone or intervals');
   }
 
-  return schedule;
+  const intervals = schedule.intervals.map(interval => {
+    const start = interval?.start_time;
+    const day = Math.floor(start / MINUTES_PER_DAY);
+    // Zendesk permits 0 or 10080 for the end of Saturday at midnight.
+    const end = day === 6 && interval?.end_time === 0 ? MINUTES_PER_WEEK : interval?.end_time;
+    if (!Number.isInteger(start) || start < 0 || start >= MINUTES_PER_WEEK ||
+      !Number.isInteger(end) || end <= start || end > (day + 1) * MINUTES_PER_DAY) {
+      throw new Error('Zendesk business-hours schedule contains an invalid interval');
+    }
+    return { start_time: start, end_time: end };
+  });
+  return { ...schedule, time_zone: schedule.time_zone.trim(), intervals };
+}
+
+function formatClock(minutes) {
+  const hour = Math.floor(minutes / 60);
+  const minute = String(minutes % 60).padStart(2, '0');
+  return `${hour % 12 || 12}:${minute} ${hour < 12 ? 'AM' : 'PM'}`;
+}
+
+function formatWeeklySchedule(schedule) {
+  const shifts = WEEKDAYS.map(() => []);
+  for (const interval of schedule.intervals) {
+    const day = Math.floor(interval.start_time / MINUTES_PER_DAY);
+    const dayStart = day * MINUTES_PER_DAY;
+    shifts[day].push({ start: interval.start_time - dayStart, end: interval.end_time - dayStart });
+  }
+
+  const groups = [];
+  for (const day of [1, 2, 3, 4, 5, 6, 0]) {
+    const hours = shifts[day].sort((a, b) => a.start - b.start).map(({ start, end }) => {
+      if (start === 0 && end === MINUTES_PER_DAY) return 'Open all day';
+      const endTime = end === MINUTES_PER_DAY ? 'midnight' : formatClock(end);
+      return `${formatClock(start)} to ${endTime}`;
+    }).join(', ') || 'Closed';
+
+    if (groups.at(-1)?.hours === hours) groups.at(-1).lastDay = WEEKDAYS[day];
+    else groups.push({ firstDay: WEEKDAYS[day], lastDay: WEEKDAYS[day], hours });
+  }
+
+  const lines = groups.map(({ firstDay, lastDay, hours }) =>
+    `- ${firstDay === lastDay ? firstDay : `${firstDay}–${lastDay}`}, ${hours}`).join('\n');
+  return customerMessages.supportHours(schedule.time_zone, lines);
+}
+
+/** Give the customer the configured recurring schedule directly from Zendesk. */
+export async function getBusinessHoursReply() {
+  const budget = getResponseBudget();
+  try {
+    const schedule = await runWithDeadline(
+      options => getBusinessHoursSchedule(options),
+      { signal: budget?.signal, timeoutMs: Math.min(SCHEDULE_REPLY_TIMEOUT_MS, budget?.remaining() ?? Infinity),
+        stage: 'zendesk.support_hours_reply', timeoutCode: 'ZENDESK_SCHEDULE_TIMEOUT' }
+    );
+    return formatWeeklySchedule(schedule);
+  } catch (error) {
+    logStage('zendesk.support_hours_unavailable', safeErrorMetadata(error));
+    return customerMessages.supportHoursUnavailable;
+  }
 }
 
 /**
@@ -72,7 +134,7 @@ function getMinutesSinceWeekStart(date, timeZone) {
   try {
     const parts = new Intl.DateTimeFormat('en-US', {
       timeZone,
-      weekday: 'short',
+      weekday: 'long',
       hour: 'numeric',
       minute: 'numeric',
       hourCycle: 'h23'

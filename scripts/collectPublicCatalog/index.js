@@ -2,7 +2,7 @@ import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PRODUCT_PORTFOLIO, PORTFOLIO_SOURCE_URL, canonicalManufacturer } from '../../src/config/productPortfolio/index.js';
-import { cleanText, deduplicateListings, listing, schemaListings, shellListing, shopifyListings } from './normalize.js';
+import { deduplicateListings, listing, schemaListings, shellListing, shopifyListings } from './normalize.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const rawDir = process.argv[2];
@@ -10,7 +10,6 @@ if (!rawDir) throw new Error('Usage: node scripts/collectPublicCatalog/index.js 
 const configuredPath = process.argv[3];
 const checkedAt = '2026-11-25';
 const readJson = async name => JSON.parse(await readFile(path.join(rawDir, name), 'utf8'));
-const readText = name => readFile(path.join(rawDir, name), 'utf8');
 const files = await readdir(rawDir);
 const getBrand = key => PRODUCT_PORTFOLIO.find(brand => brand.key === key);
 const collected = [];

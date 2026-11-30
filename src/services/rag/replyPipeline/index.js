@@ -29,6 +29,8 @@ Use clarify only for an essential customer question; optional follow-up choices 
 
 Public manufacturer-range listings establish only the explicit product facts and selected variant options. Their provenance does not establish Mr Brands distribution, warranty coverage, service authority, current price or stock. Retailer-only listings are provisional product identities, not verified technical instructions. A catalog/product-page link is not an operating manual or safety data sheet. Do not transfer parent/default-variant specifications to sibling variants. Catalog counts for the configured store and public supplement overlap; do not sum them. A brand with zero collected public listings is still in the verified portfolio; explain missing evidence when necessary.
 
+For where to buy, availability and price, give the verified official purchase route when evidence supports it. If you only find an official product listing or catalog, give matching product names, model or item numbers and relevant options in the text. Label the button for the actual resource, such as Product catalog or Find a dealer. Say which purchase detail is unconfirmed and give the most relevant verified next step. A named product type can be researched without an exact model number. Ask for region or variant only when needed to narrow the options, and do not ask again if already supplied. Do not promise to keep searching after this response.
+
 Before personalized part-replacement advice, apply the support policy's warranty review: missing applicable warranty/service terms means insufficient/knowledge; an essential missing purchase fact means clarify/customer. Preserve immediate documented safety guidance. Supplied dates and warranty duration support only a preliminary assessment, not verified coverage or approval. When a person must verify/authorize the replacement, explain that action and request the backend agent offer; do not continue unnecessary intake or claim approval.
 
 For answered, sourceLabels must include the allowed labels of the evidence actually used. Interpret evidence by meaning, allow supported paraphrasing, preserve applicability/conditions, and include no unsupported substantive claims. retrieval.allowedSourceLabels is authoritative: copy labels exactly without brackets, filenames, IDs, combinations or extra words. Resolve $evidenceRef through SHARED EVIDENCE VALUES; $evidenceLiteral contains literal original data. A catalog summary supports a category overview; candidates establish only stored fields, not additional suitability or completeness.
@@ -60,6 +62,26 @@ const CONTRACT_FAILURES = new Set([
   'citation_repair_failed',
   'answer_audit_unavailable'
 ]);
+const PUBLIC_PRODUCT_GOALS = new Set(['catalog', 'selection', 'specification', 'setup', 'operation', 'troubleshooting', 'maintenance']);
+
+function earlyWebLookupReason(rag, state) {
+  const { plan } = rag;
+  if (plan.turnType === 'conversation') return null;
+  const filters = plan.filters || {};
+  const productReference = filters.productName || state.productReference;
+  const productContext = productReference || filters.manufacturerBrand || filters.category;
+  if (!productContext || (plan.requiresProductIdentity && (!productReference || rag.productIdentity?.status === 'ambiguous'))) return null;
+  if (plan.supportGoal === 'purchase') return 'purchase_lookup';
+  const catalogMiss = rag.structuredBroadened && !rag.chunks?.length && rag.productIdentity?.status !== 'resolved';
+  return PUBLIC_PRODUCT_GOALS.has(plan.supportGoal) && (!rag.hasResults || catalogMiss)
+    ? 'no_applicable_local_evidence' : null;
+}
+
+function preferRefinedAnswer(original, refined) {
+  if (original.validationReason || original.missingDocumentLink) return true;
+  const lostVerifiedHelp = refined.status === 'insufficient' && original.sourceLabels?.length && !refined.sourceLabels?.length;
+  return !refined.validationReason && !refined.missingDocumentLink && !lostVerifiedHelp;
+}
 
 function labelDiagnostics(labels) {
   return {
@@ -231,7 +253,7 @@ function parseAnswer(response, rag, context = {}) {
     // Replace only a spurious clarification loop about an already-known document.
     reply: missingDocumentLink ? contextualFallback(context.question, {
       ...context.conversationState, requestedDocument
-    }) : officialReply.text,
+    }, { supportGoal: rag.plan.supportGoal }) : officialReply.text,
     sourceLabels: missingDocumentLink ? [] : labels.accepted,
     citationDiagnostics: labelDiagnostics(labels)
   };
@@ -281,6 +303,19 @@ export function createReplyPipeline({
   searchWeb,
   logger = console
 }) {
+  async function findWebEvidence(args, counters, reason) {
+    counters.webSearchCalls += 1;
+    logStage('rag.web_search_requested', { reason });
+    try {
+      return await measureStage('rag.web_search', () => searchWeb(args)) || args.rag;
+    } catch (error) {
+      checkResponseBudget();
+      if (isResponseTimeout(error)) throw error;
+      logStage('rag.web_search_failed', { reason: error?.code === 'WEB_SEARCH_TIMEOUT' ? 'timeout' : 'provider_error' });
+      return args.rag;
+    }
+  }
+
   async function verifyReply(answer, args, counters) {
     if (answer.missingDocumentLink || typeof auditAnswer !== 'function') return answer;
     counters.answerAuditCalls += 1;
@@ -298,7 +333,7 @@ export function createReplyPipeline({
       // Unavailable verification is not permission to send the generated claims.
       return unverifiedReply(answer, args, 'answer_audit_unavailable');
     }
-    return unverifiedReply(answer, args, null);
+    return unverifiedReply(answer, args, 'answer_evidence_rejected');
   }
 
   function unverifiedReply(answer, args, validationReason) {
@@ -308,7 +343,9 @@ export function createReplyPipeline({
       validationReason,
       documentLookup: answer.requestedDocument !== 'none' && !args.rag.webSearchUsed,
       informationNeeded: 'knowledge',
-      reply: contextualFallback(args.question, { ...args.conversationState, requestedDocument: answer.requestedDocument }),
+      reply: contextualFallback(args.question, { ...args.conversationState, requestedDocument: answer.requestedDocument }, {
+        supportGoal: args.rag.plan.supportGoal
+      }),
       deliveredLinks: [],
       sourceLabels: [],
       pendingQuestion: null,
@@ -373,7 +410,7 @@ export function createReplyPipeline({
 
         if (contradictsSpeedCount(answer.reply, args)) {
           logStage('rag.answer_audit_rejected', { reason: 'conflicting_speed_count' });
-          return unverifiedReply(answer, args, null);
+          return unverifiedReply(answer, args, 'conflicting_speed_count');
         }
         if (!answer.validationReason) return await verifyReply(answer, args, counters);
         if (attempt > 0) return answer;
@@ -531,6 +568,10 @@ export function createReplyPipeline({
       const result = { ...serviceResolution, plan: rag.plan, diagnostics };
       return options.detailed ? result : result.reply;
     }
+    const earlyLookup = earlyWebLookupReason(rag, answerState);
+    if (earlyLookup && typeof searchWeb === 'function') {
+      rag = await findWebEvidence({ brand, question, rag, conversationState: answerState }, counters, earlyLookup);
+    }
     let answer = await ask(
       {
         brand,
@@ -556,7 +597,9 @@ export function createReplyPipeline({
         ...counters
       });
       recoverySkippedReason = 'answer_contract_failure';
-    } else if (answer.status === 'insufficient' && answer.documentLookup && typeof searchWeb === 'function') {
+    } else if (answer.status === 'insufficient' && rag.webSearchUsed) {
+      recoverySkippedReason = 'already_researched';
+    } else if (answer.status === 'insufficient' && answer.documentLookup && typeof searchWeb === 'function' && !counters.webSearchCalls) {
       // The first local lookup already lacks the requested public link. Search
       // for that document directly instead of another round of broad catalog chunks.
       recoverySkippedReason = 'document_link_missing';
@@ -569,7 +612,7 @@ export function createReplyPipeline({
           ? expanded.evidenceFingerprint !== rag.evidenceFingerprint
           : expanded.context !== rag.context;
       if (changed) {
-        answer = await ask(
+        const refined = await ask(
           {
             brand,
             history: answerHistory,
@@ -581,8 +624,11 @@ export function createReplyPipeline({
           },
           counters
         );
-        rag = expanded;
-        if (!answer.validationReason) options.onProgress?.({ ...answer, plan: rag.plan });
+        if (preferRefinedAnswer(answer, refined)) {
+          rag = expanded;
+          answer = refined;
+          if (!answer.validationReason) options.onProgress?.({ ...answer, plan: rag.plan });
+        }
       } else {
         // Keep the original source labels bound to the original validated reply.
         recoverySkippedReason = 'evidence_unchanged';
@@ -601,18 +647,15 @@ export function createReplyPipeline({
     // unrelated topics and broken answer contracts keep their existing flow.
     if (
       typeof searchWeb === 'function' &&
+      !counters.webSearchCalls &&
       answer.status === 'insufficient' &&
       answer.informationNeeded !== 'customer' &&
       !CONTRACT_FAILURES.has(answer.validationReason) &&
       rag.plan.turnType !== 'conversation'
     ) {
-      counters.webSearchCalls += 1;
-      logStage('rag.web_search_requested', { reason: 'insufficient_evidence' });
+      const expanded = await findWebEvidence({ brand, question, rag, conversationState: answerState }, counters, 'insufficient_evidence');
       try {
-        const expanded = await measureStage('rag.web_search', () => searchWeb({
-          brand, question, rag, conversationState: answerState
-        }));
-        if (expanded?.webSearchUsed) {
+        if (expanded.webSearchUsed) {
           const webAnswer = await ask({
             brand,
             history: answerHistory,
@@ -623,17 +666,16 @@ export function createReplyPipeline({
             traceId
           }, counters);
           rag = expanded;
-          answer = webAnswer;
-          if (!answer.validationReason) options.onProgress?.({ ...answer, plan: rag.plan });
+          if (preferRefinedAnswer(answer, webAnswer)) {
+            answer = webAnswer;
+            if (!answer.validationReason) options.onProgress?.({ ...answer, plan: rag.plan });
+          }
         }
       } catch (error) {
-        // A search-specific timeout/outage leaves the original useful fallback
-        // available. The customer's overall deadline still takes precedence.
+        // Keep the validated local reply if generating a refinement fails.
         checkResponseBudget();
         if (isResponseTimeout(error)) throw error;
-        logStage('rag.web_search_failed', {
-          reason: error?.code === 'WEB_SEARCH_TIMEOUT' ? 'timeout' : 'provider_error'
-        });
+        logStage('rag.web_answer_failed', { reason: 'provider_error' });
       }
     }
 
@@ -642,7 +684,7 @@ export function createReplyPipeline({
     if (answer.status === 'insufficient' && (answer.validationReason || retrievalFailed)) {
       // A storage failure must not erase an already useful, valid explanation
       // of the remaining gap. Rejected claims still need a safe specific reply.
-      if (answer.validationReason) reply = contextualFallback(question, answerState);
+      if (answer.validationReason) reply = contextualFallback(question, answerState, { supportGoal: rag.plan.supportGoal });
       answer.pendingQuestion = null;
       // An unavailable knowledge store or broken answer contract does not by
       // itself establish an action that requires human authority.

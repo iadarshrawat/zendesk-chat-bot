@@ -308,9 +308,10 @@ async function submitForm(event) {
 /**
  * Route saved handoff state before any general escalation classifier or knowledge answer.
  * @param {Object} event - Authenticated customer event; receives its loaded state for later RAG use.
+ * @param {Object} options - Skip classification for a recognized informational request after checking saved state.
  * @returns {Promise<boolean>} True when handled; false permits a normal product response.
  */
-export async function handleHandoffEvent(event) {
+export async function handleHandoffEvent(event, { informationalRequest = false } = {}) {
   const { conversation, message } = event.payload;
   event._handoff = await loadHandoff(conversation.id, message.author.userId);
   let state = event._handoff;
@@ -410,7 +411,7 @@ export async function handleHandoffEvent(event) {
     await sendBackendOffer(event);
     return true;
   }
-  if (acceptsAgentOffer(text) || cancelsAgentRequest(text)) return false;
+  if (informationalRequest || acceptsAgentOffer(text) || cancelsAgentRequest(text)) return false;
   let requested;
   try {
     requested = await wantsHumanSupport(text);

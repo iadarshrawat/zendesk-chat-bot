@@ -5,10 +5,26 @@ const PROCEDURAL_RECOMMENDATION =
 const DIRECT_PRODUCT_RECOMMENDATION = /^(?:(?:please|kindly)\s+)?(?:suggest|recommend)\b/i;
 const PRODUCT_SELECTION_LANGUAGE =
   /\b(?:suggest|recommend|recommendations?|help me (?:choose|pick|select)|looking for|which .{0,100}(?:buy|choose|pick)|best .{0,100}(?:options?|products?|models?))\b/i;
+const PURCHASE_REQUEST =
+  /^(?:(?:please|kindly)\s+)?(?:buy|purchase)\s+\S|\b(?:where|how)\s+(?:(?:can|could|do) (?:i|we)|to)\s+(?:buy|purchase|order)\b|\b(?:can (?:i|we)|(?:i|we) (?:want|need) to)\s+(?:buy|purchase)\b|\b(?:purchase link|buying link|link to (?:buy|purchase)|in stock|out of stock|how much does .{1,80} cost)\b|\b(?:kaha+n?|kidhar)\s+(?:se\s+)?(?:buy|purchase|kharid\w*|mile\w*)\b|कहाँ से खरीद|कहां से खरीद/u;
 const HUMAN_SUPPORT_LANGUAGE =
   /\b(?:agents?|human|person|staff|specialist|representatives?|tickets?|complaints?|claims?|escalat\w*|speak|talk|support team|customer service|someone|somebody)\b/i;
 const DIRECT_INFORMATION_REQUEST = /^(?:(?:please|kindly)\s+)?(?:find|compare|show|list|describe|explain|tell me about|give me)\b/i;
 const SIMPLE_GREETING = /^(?:hi|hello|hey|thanks|thank you|good (?:morning|afternoon|evening))[!.?\s]*$/i;
+const HOURS_REQUEST_START = /^(?:what(?:'?s| are| is)|(?:can|could|would) you (?:please )?(?:tell me|share|give me)|tell me(?: about)?|give me|show me|share|i (?:need|want)(?: to know)?|(?:may|can) i (?:know|get))\s+/i;
+const SUPPORT_HOURS = /^(?:(?:your|ur|the|aapke?|aapki) )?(?:(?:customer (?:support|service|care)|(?:live )?(?:agents?|support)(?: team)?|office|business|work(?:ing)?|opening|closing|operating) )?(?:(?:business|office|working) )?(?:hours?|huors?|timings?)(?: of operation)?$/i;
+const SUPPORT_OPENING_TIMES = /^(?:when|what time) (?:are you open|do you (?:open|close|work)|(?:is|does) (?:your )?(?:support(?: team)?|customer (?:service|support)) (?:open|close|operate|available)|(?:can|may) i (?:reach|call|contact) (?:you|(?:your )?(?:support(?: team)?|customer (?:service|support))))$/i;
+
+/** Recognize standalone questions about the support team's recurring schedule. */
+export function isSupportHoursQuestion(value) {
+  const question = String(value || '').normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'")
+    .replace(/\s+/g, ' ').trim().replace(/[?.!,]+$/, '')
+    .replace(/^(?:(?:hi|hello|hey)[,\s]+)?(?:(?:please|kindly)\s+)?/, '')
+    .replace(/(?:,?\s+please|\s+kya (?:hai|hain|h)|\s+bata (?:do|dijiye))$/, '');
+  return SUPPORT_HOURS.test(question.replace(HOURS_REQUEST_START, '')) ||
+    SUPPORT_OPENING_TIMES.test(question) ||
+    /^(?:(?:आपके|आपकी) )?(?:ऑफिस|कार्यालय|सपोर्ट|ग्राहक सेवा) (?:के |का )?(?:समय|घंटे)(?: क्या (?:है|हैं))?$/u.test(question.replace(/।$/, ''));
+}
 
 /**
  * Recognize a clear product-selection request from the existing question patterns.
@@ -22,6 +38,10 @@ export function isProductSelectionRequest(value) {
   }
 
   return DIRECT_PRODUCT_RECOMMENDATION.test(text) || PRODUCT_SELECTION_LANGUAGE.test(text);
+}
+
+export function isProductPurchaseRequest(value) {
+  return PURCHASE_REQUEST.test(String(value || '').trim().toLowerCase());
 }
 
 export function mightRequestHumanSupport(value) {

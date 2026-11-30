@@ -1,14 +1,16 @@
 import { findProductIdentifier, isIdentityOnly } from '../../messaging/productReference/index.js';
 import { normalizeFilterValue, normalizeMaterialValue } from '../normalization/index.js';
-import { contextualFallbackQuery, normalizeConversationState, correctConversationProduct, isProductIdentityQuestion } from '../../messaging/context/index.js';
-import { isProductSelectionRequest } from '../../messaging/intent/index.js';
+import { contextualFallbackQuery, normalizeConversationState, correctConversationProduct, hasCustomerProductReference, isProductIdentityQuestion } from '../../messaging/context/index.js';
+import { isProductPurchaseRequest, isProductSelectionRequest } from '../../messaging/intent/index.js';
 import { normalizeDocumentRequest, resolveDocumentRequest } from '../documentRequest/index.js';
 import { getExclusiveProductManufacturer } from '../../../config/brands/index.js';
+import { PRODUCT_PORTFOLIO } from '../../../config/productPortfolio/index.js';
 
 const VALID_INTENTS = new Set(['catalog', 'product_search', 'knowledge']);
 const VALID_SUPPORT_GOALS = new Set([
   'catalog',
   'selection',
+  'purchase',
   'setup',
   'operation',
   'troubleshooting',
@@ -137,6 +139,12 @@ function findManufacturer(question, catalogManufacturers) {
       .sort((left, right) => right.length - left.length)
       .find(value => question.includes(normalizeFilterValue(value))) || null
   );
+}
+
+function findPortfolioManufacturer(question) {
+  const matches = PRODUCT_PORTFOLIO.filter(brand => [brand.name, ...brand.aliases]
+    .some(alias => hasCustomerProductReference(question, alias)));
+  return matches.length === 1 ? matches[0].name : null;
 }
 
 function productReferenceUpdate(question, state) {
@@ -325,7 +333,6 @@ export function normalizeQueryPlan(rawPlan, question, context = {}) {
     }
   }
 
-  const intent = normalizedIntent(rawPlan.intent, filters);
   const topicChanged = !referenceUpdate && rawPlan.topicChanged === true;
   let documentRequest = resolveDocumentRequest(question, { ...rawPlan, topicChanged }, context);
   const currentReplacementNeed = PHYSICAL_PART.test(question) && PART_REPLACEMENT.test(question);
@@ -348,14 +355,23 @@ export function normalizeQueryPlan(rawPlan, question, context = {}) {
       ? rawPlan.semanticQuery.trim().slice(0, 1000)
       : String(question).slice(0, 1000);
   const replacementCase = documentRequest === 'none' && isReplacementCase(question, { ...context, plan: { ...rawPlan, topicChanged } });
+  const purchase = !replacementCase && (rawPlan.supportGoal === 'purchase' ||
+    (['other', 'selection', 'catalog', 'specification', undefined].includes(rawPlan.supportGoal) && isProductPurchaseRequest(question)));
+  if (!referenceUpdate && !filters.manufacturerBrand && (purchase || getExclusiveProductManufacturer(context.brand))) {
+    filters.manufacturerBrand = normalizedShortString(findPortfolioManufacturer(question));
+  }
+  const intent = purchase ? 'product_search' : normalizedIntent(rawPlan.intent, filters);
+  const hasPurchaseTarget = purchase && Boolean(filters.productName || filters.category);
   const alternativeQueries = rejectedDocumentPlan ? [] : referenceUpdate
     ? replacementCase ? [`Applicable product/part warranty coverage, exclusions and authorized replacement/service requirements. ${semanticQuery}`] : []
     : Array.isArray(rawPlan.alternativeQueries) ? rawPlan.alternativeQueries : [];
   return {
     intent,
     ...(['in_scope', 'out_of_scope', 'unknown'].includes(rawPlan.productScope) ? { productScope: rawPlan.productScope } : {}),
-    supportGoal: referenceUpdate && documentRequest !== 'none' ? 'specification' : referenceUpdate && replacementCase ? 'warranty' : VALID_SUPPORT_GOALS.has(rawPlan.supportGoal) ? rawPlan.supportGoal : defaultSupportGoal(intent),
-    requiresProductIdentity: !referenceUpdate && rawPlan.requiresProductIdentity === true,
+    supportGoal: purchase ? 'purchase' : referenceUpdate && documentRequest !== 'none' ? 'specification' :
+      replacementCase && (referenceUpdate || rawPlan.supportGoal === 'purchase') ? 'warranty' :
+        VALID_SUPPORT_GOALS.has(rawPlan.supportGoal) ? rawPlan.supportGoal : defaultSupportGoal(intent),
+    requiresProductIdentity: !referenceUpdate && !hasPurchaseTarget && rawPlan.requiresProductIdentity === true,
     documentRequest,
     plannerDocumentRequest: normalizeDocumentRequest(rawPlan.plannerDocumentRequest ?? rawPlan.documentRequest),
     turnType: referenceUpdate ? referenceUpdate.corrected ? 'correction' : 'follow_up' : VALID_TURN_TYPES.has(rawPlan.turnType) ? rawPlan.turnType : 'new_question',
@@ -383,7 +399,7 @@ export function normalizeQueryPlan(rawPlan, question, context = {}) {
  */
 export function buildHeuristicQueryPlan(
   question,
-  { catalogCategories = [], catalogManufacturers = [], history = '', conversationState = {} } = {}
+  { brand, catalogCategories = [], catalogManufacturers = [], history = '', conversationState = {} } = {}
 ) {
   const state = normalizeConversationState(conversationState);
   const normalized = normalizeFilterValue(question);
@@ -414,7 +430,7 @@ export function buildHeuristicQueryPlan(
     !manufacturerBrand &&
     /\b(?:products?|catalog(?:ue)?)\b/i.test(question) &&
     !/\b(?:how|why|warranty|return|repair|problem|issue|safety)\b/i.test(question);
-  const supportGoal = replacementRequested ? 'warranty' : inferSupportGoal(question, {
+  const supportGoal = replacementRequested ? 'warranty' : isProductPurchaseRequest(question) ? 'purchase' : inferSupportGoal(question, {
     catalogQuestion,
     selectionRequest,
     discovery
@@ -454,7 +470,7 @@ export function buildHeuristicQueryPlan(
       }
     },
     question,
-    { history, conversationState: state }
+    { brand, history, conversationState: state }
   );
 
   return { ...plan, plannerSource: 'heuristic' };
@@ -496,7 +512,8 @@ export function buildPlannerMessages(
       'Contacting Mr Brand/our support business and locating its request form use the chat agent workflow, not a public website-form search. A form-location/help follow-up or a question about the source of the last answer does not clear the active product/replacement case. Keep external-organization forms and requested product documents distinct; never treat form-location questions as escalation consent.',
       'For a physical part-replacement request or troubleshooting that may lead to replacing a part, retrieve the applicable product/model warranty, part exclusions and authorized replacement/service requirements along with the requested procedure/symptom. Keep these prerequisites in semanticQuery or a relevant alternativeQueries entry; preserve the actual customer request and constraints. Purchase-date or proof-of-purchase answers continue the active case, not a new product search. Retain supplied purchase facts verbatim with stable caseFacts keys, never an inferred warranty status/eligibility. Do not try to retrieve a private warranty registration or purchase record from public sources.',
       'intent: catalog = general product-range overview; product_search = find/list/compare/select products against requirements; knowledge = support, procedures, business information, other questions.',
-      'supportGoal: catalog|selection|setup|operation|troubleshooting|maintenance|specification|warranty|return|company|conversation|other.',
+      'supportGoal: catalog|selection|purchase|setup|operation|troubleshooting|maintenance|specification|warranty|return|company|conversation|other.',
+      'Use purchase for where to buy, purchase links, current price or availability, including terse requests such as "Purchase [brand] [product type]". Preserve the manufacturer, item or category, region, variant and quantity the customer gave. A named product family can be researched before asking for a SKU. Public shopping requests are distinct from existing orders, warranty claims and acquiring replacement parts for a support case.',
       'turnType: new_question|follow_up|correction|conversation. topicChanged=true only for a clear new topic.',
       'requiresProductIdentity=true only when the requested action or answer requires one specific record/item and it cannot be safely identified. General selection, comparisons and policy overviews do not require an exact item merely because none was named. Follow configured business context; never invent a required reference.',
       'semanticQuery must be a standalone retrieval question preserving entities, negation, quantities, business relationships and EVERY explicit requirement. Never infer answers or business facts.',

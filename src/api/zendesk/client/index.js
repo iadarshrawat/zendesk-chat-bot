@@ -55,7 +55,8 @@ function safeTokenRequestError(error) {
  * Reuse a valid service token or refresh it with the existing client-credentials grant.
  * @returns {Promise<string>} The access token; rejects with the sanitized provider error.
  */
-async function getServiceToken() {
+async function getServiceToken({ signal, timeoutMs } = {}) {
+  signal?.throwIfAborted();
   const tokenIsValid = tokenCache.accessToken && Date.now() < tokenCache.expiresAt - TOKEN_REFRESH_BUFFER_MS;
   if (tokenIsValid) {
     return tokenCache.accessToken;
@@ -72,7 +73,7 @@ async function getServiceToken() {
         client_secret: ZENDESK_CONFIG.clientSecret,
         scope: 'read write'
       },
-      { headers: { 'Content-Type': 'application/json' } }
+      { headers: { 'Content-Type': 'application/json' }, signal, timeout: timeoutMs }
     );
 
     console.log('✅ Fetched new Zendesk service token');
@@ -95,9 +96,10 @@ async function getServiceToken() {
 
 /**
  * Create an authenticated Zendesk client and retain its single retry on an expired token.
+ * @param {Object} options - Optional signal and timeout for the token request.
  * @returns {Promise<Object>} An Axios client sharing the process-local service-token cache.
  */
-export async function createZendeskClient() {
+export async function createZendeskClient(options = {}) {
   try {
     if (!isConfigured) {
       throw new Error(
@@ -105,7 +107,7 @@ export async function createZendeskClient() {
       );
     }
 
-    const token = await getServiceToken();
+    const token = await getServiceToken(options);
     const client = axios.create({
       baseURL: `${ZENDESK_CONFIG.baseUrl}/api/v2`,
       headers: {
@@ -122,7 +124,7 @@ export async function createZendeskClient() {
           if (error.response?.status === 401 && !error.config._retried) {
             error.config._retried = true;
             clearTokenCache();
-            const newToken = await getServiceToken();
+            const newToken = await getServiceToken({ signal: error.config.signal, timeoutMs: error.config.timeout });
             error.config.headers.Authorization = `Bearer ${newToken}`;
 
             return axios(error.config);

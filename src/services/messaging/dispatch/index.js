@@ -1,6 +1,7 @@
 import { handleHandoffEvent } from '../../escalation/index.js';
 import { processCustomerMessage, loadCustomerContext } from '../events/index.js';
 import { sendSunshineMessage } from '../messages/index.js';
+import { getBusinessHoursReply } from '../../businessHours/index.js';
 import { customerMessages } from '../../../lib/message/index.js';
 import { isAgentActive, shouldSkipMessage } from '../../../common/messaging/ownership/index.js';
 import { runWithTrace, measureStage, safeErrorMetadata } from '../../../common/utils/timingLogger/index.js';
@@ -13,7 +14,8 @@ import {
   needsFormHelp,
   asksHandoffStatus
 } from '../../../common/messaging/handoff/index.js';
-import { mightRequestHumanSupport } from '../../../common/messaging/intent/index.js';
+import { isSupportHoursQuestion, mightRequestHumanSupport } from '../../../common/messaging/intent/index.js';
+import { hasMessageAttachment } from '../../../common/messaging/attachments/index.js';
 
 /**
  * Allow speculative read-only context loading for ordinary text, avoiding obvious handoff-control turns.
@@ -54,15 +56,17 @@ export async function processMessageEvent(event) {
       });
       try {
         return await runWithResponseBudget(budget, async () => {
+          const supportHoursQuestion = message.content?.type !== 'formResponse' &&
+            isSupportHoursQuestion(message.content?.text || message.content?.markdownText) && !hasMessageAttachment(message);
           // Observe speculative failures immediately; they only affect a turn that actually needs RAG.
-          const preparedContext = canPrefetchContext(message)
+          const preparedContext = !supportHoursQuestion && canPrefetchContext(message)
             ? loadCustomerContext(event, conversation.id).then(
                 value => ({ value }),
                 error => ({ error })
               )
             : null;
           try {
-            if (await handleHandoffEvent(event)) return;
+            if (await handleHandoffEvent(event, { informationalRequest: supportHoursQuestion })) return;
           } catch (error) {
             if (error.deliveryUncertain) throw error;
             console.error('Handoff state unavailable', safeErrorMetadata(error));
@@ -70,6 +74,14 @@ export async function processMessageEvent(event) {
             // An in-flight external transfer must be reconciled before any further customer-visible send.
             if (['transferring', 'transfer_unknown', 'transferred'].includes(event._handoff?.status)) throw error;
             await sendSunshineMessage(conversation.id, customerMessages.handoffUnavailable, { brandId: conversation.brandId });
+            return;
+          }
+          if (supportHoursQuestion) {
+            const reply = await getBusinessHoursReply();
+            await sendSunshineMessage(conversation.id, reply, {
+              brandId: conversation.brandId,
+              timeoutMs: Math.min(RAG_CONFIG.conversation.sendTimeoutMs, budget.deliveryRemaining())
+            });
             return;
           }
           await processCustomerMessage(event, conversation.id, conversation.activeSwitchboardIntegration, {

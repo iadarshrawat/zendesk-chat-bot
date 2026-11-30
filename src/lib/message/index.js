@@ -36,6 +36,8 @@ export const customerMessages = Object.freeze({
     'I cannot verify your agent-request status right now. I have not confirmed a new submission or transfer. Please try again shortly.',
   handoffCancelled: 'Your pending agent request is cancelled. What else can I help you with?',
   outsideHours: 'Our live agents are unavailable outside business hours. Please try again during business hours.',
+  supportHours: (timeZone, hours) => `**Our regular support hours**\n\n${hours}\n\nTimes are shown in ${timeZone}.`,
+  supportHoursUnavailable: "I couldn't confirm our support hours right now. You can still ask for help here.",
   evidenceGap: "I couldn't verify enough information to give reliable guidance on that request.",
   documentUnavailable: 'I could not find a verified public link for the requested document.',
   invalidAnswer: "I'm having trouble preparing a reliable response. Please try again, or ask to connect to an agent.",
