@@ -3,7 +3,8 @@ import { customerIntentId } from '../intent/index.js';
 import { MONITORING_CONFIG } from '../../../config/monitoring/index.js';
 
 export const SESSION_GAP_MS = MONITORING_CONFIG.sessionIdleMs;
-export const MONITORING_SCORES = ['satisfied', 'neutral', 'unsatisfied', 'escalated', 'insufficient_data'];
+export const SATISFACTION_SCORES = ['satisfied', 'unsatisfied'];
+export const MONITORING_SCORES = [...SATISFACTION_SCORES, 'escalated', 'insufficient_data'];
 const MONITORING_STATUSES = ['evaluated', 'escalated'];
 export const MONITORING_ISSUE_TYPES = [
   'product_information',
@@ -16,6 +17,11 @@ export const MONITORING_ISSUE_TYPES = [
   'other',
   'unknown'
 ];
+
+/** Fold the former score into the active policy for stored records, imports and model responses. */
+export function normalizeMonitoringScore(score) {
+  return score === 'neutral' ? 'satisfied' : score;
+}
 
 /**
  * Validate the primary customer topic; older records have no recorded category.
@@ -87,6 +93,7 @@ export function monitoringRecord(record) {
   const firstMessageId = text(record.first_message_id, 128, 'first_message_id');
   const sessionNumber = Number(record.session_number);
   const messageCount = Number(record.message_count);
+  const score = normalizeMonitoringScore(record.csat_score);
   if (
     !identity ||
     identity[1] !== ticketId ||
@@ -99,7 +106,7 @@ export function monitoringRecord(record) {
     throw new TypeError('Invalid monitoring session identity or counts');
   }
   if (
-    !MONITORING_SCORES.includes(record.csat_score) ||
+    !MONITORING_SCORES.includes(score) ||
     !MONITORING_STATUSES.includes(record.monitoring_status) ||
     !validReportDate(record.report_date)
   ) {
@@ -116,7 +123,7 @@ export function monitoringRecord(record) {
   const evaluatedAt = date(record.evaluated_at, 'evaluated_at');
   // A handoff closes monitoring immediately. Retain the original idle deadline
   // so historical intent backfills can still reconstruct the session's gap.
-  const terminalEscalation = record.csat_score === 'escalated' && record.monitoring_status === 'escalated';
+  const terminalEscalation = score === 'escalated' && record.monitoring_status === 'escalated';
   const separateHandoff = terminalEscalation && /^handoff:[a-f0-9]{64}$/.test(firstMessageId);
   if ((!separateHandoff && customerAt < startedAt) ||
     (separateHandoff && (customerAt > startedAt || +messageAt !== +startedAt || evaluatedAt < startedAt)) ||
@@ -145,7 +152,7 @@ export function monitoringRecord(record) {
     evaluation_due_at: dueAt,
     evaluated_at: evaluatedAt,
     report_date: new Date(`${record.report_date}T00:00:00Z`),
-    csat_score: record.csat_score,
+    csat_score: score,
     reason: text(record.reason, 4000, 'reason'),
     monitoring_status: record.monitoring_status,
     confidence,

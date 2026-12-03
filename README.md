@@ -1,6 +1,6 @@
 # Zendesk support platform
 
-A Node.js service for the supplied Mr Brand and Comfort Zone support bot. It receives Sunshine Conversations webhooks, answers from a brand-partitioned Cosmos DB knowledge store using Voyage embeddings and Claude, collects escalation details, passes control to Zendesk Agent Workspace, and evaluates AI support outcomes for sessions separated by a configurable customer inactivity gap (two hours by default). Satisfaction measures completion of the customer's requested support task, **not Zendesk's official CSAT or the customer's mood**. Useful information, instructions or warranty steps can be satisfied without acknowledgement, a confirmed physical repair or completed later human work. A request to actually submit a claim, obtain a document or connect to a person still needs that action. Clarification-only and materially incomplete answers remain neutral; unresolved failed advice or negative feedback is unsatisfied.
+A Node.js service for the supplied Mr Brand and Comfort Zone support bot. It receives Sunshine Conversations webhooks, answers from a brand-partitioned Cosmos DB knowledge store using Voyage embeddings and Claude, collects escalation details, passes control to Zendesk Agent Workspace, and evaluates AI support outcomes for sessions separated by a configurable customer inactivity gap (two hours by default). The score measures the AI's support work independently of Zendesk CSAT. Useful replies, pending clarification, and partial or inconclusive sessions are satisfied when there is no clear support failure. Reasons and follow-up flags still record outstanding work. Clear failures, including unresolved failed advice or unaddressed negative feedback, are unsatisfied.
 
 ## November 2026 ticket review
 
@@ -73,7 +73,7 @@ Each backend module uses a named folder containing `index.js`. Its parent `index
 ## Run locally
 
 1. Use Node.js 22 or 24 LTS and Microsoft SQL Server with a dedicated database login. Copy `.env.example` to `.env` and set `DB_HOST`, `DB_PORT` (normally `1433`), `DB_USER`, `DB_PASSWORD`, `DB_NAME`, and `DB_SCHEMA` (default `dbo`). Never commit `.env` or the private knowledge archives to a repository.
-2. Run `npm ci` once. Review migrations 001 through 007, confirm `DB_NAME.DB_SCHEMA`, then run `npm run db:migrate -- --confirm-target "YourDatabase.dbo"`. The command requires an exact target match before connecting. Migrations preserve existing records and scope changes to the application tables. Apply migration 007 before starting this version. Normal `npm start` verifies storage, and the application login needs access to the tables and system-catalog metadata.
+2. Run `npm ci` once. Review migrations 001 through 008, confirm `DB_NAME.DB_SCHEMA`, then run `npm run db:migrate -- --confirm-target "YourDatabase.dbo"`. The command requires an exact target match before connecting. Migrations preserve existing records and scope changes to the application tables. Migration 008 reclassifies saved neutral scores as satisfied and preserves their original dates, reasons and flags. Normal `npm start` verifies storage, and the application login needs access to the tables and system-catalog metadata.
 3. Validate the supplied knowledge packages without API calls:
 
    ```bash
@@ -215,7 +215,7 @@ To explicitly revisit **every existing session**, including previously inspected
 npm run monitor:intents -- --confirm-target "YourDatabase.dbo" --all-sessions
 ```
 
-It reads sessions saved before the run started, reuses the same extraction and matching logic, and prints progress. Existing valid intents survive missing or unclear evidence. Failures leave original data intact and produce a nonzero exit. History import and intent backfill helpers live beneath their CLI commands in `scripts/`. Migrations 001 through 007 define the database schema.
+It reads sessions saved before the run started, reuses the same extraction and matching logic, and prints progress. Existing valid intents survive missing or unclear evidence. Failures leave original data intact and produce a nonzero exit. History import and intent backfill helpers live beneath their CLI commands in `scripts/`. Migrations 001 through 008 define the database schema.
 
 ## Checks performed on this package
 

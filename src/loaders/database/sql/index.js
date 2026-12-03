@@ -124,7 +124,7 @@ function schemaStartupError(error) {
     `SQL Server schema check failed in DB_NAME=${process.env.DB_NAME || '(unset)'}. ` +
       `DB_TABLE_PREFIX=${databaseTablePrefix() || '(none)'}. ` +
       'The application requires conversation state, monitoring, handoff, inbox and link delivery tables. ' +
-      'Review migrations 001 through 007, then run npm run db:migrate explicitly if any is missing; ' +
+      'Review migrations 001 through 008, then run npm run db:migrate explicitly if any is missing; ' +
       'normal startup never creates or changes tables.',
     { cause: error }
   );

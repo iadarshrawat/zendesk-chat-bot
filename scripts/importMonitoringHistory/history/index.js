@@ -43,7 +43,7 @@ export function legacyMonitoringRecord(record) {
     key_issue: fields.key_issue || null,
     updated_at: record.updated_at || evaluatedAt
   };
-  monitoringRecord(value);
+  value.csat_score = monitoringRecord(value).csat_score;
 
   return value;
 }

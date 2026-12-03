@@ -45,7 +45,7 @@ function reportFilterSql() {
     INNER JOIN ${sqlTable('bot_monitor_sessions')} AS s ON s.session_id = e.session_id
     LEFT JOIN ${sqlTable('bot_monitor_intents')} AS i ON i.intent_id = e.intent_id
     WHERE e.report_date BETWEEN @from AND @to
-      AND (@score = '' OR e.csat_score = @score)
+      AND (@score = '' OR e.csat_score = @score OR (@score = 'satisfied' AND e.csat_score = 'neutral'))
       AND (@intent = '' OR e.intent_id = @intent OR (@intent = 'unidentified' AND e.intent_id IS NULL))
       AND (@search = '' OR s.ticket_id LIKE @pattern ESCAPE '~'
         OR e.ticket_subject LIKE @pattern ESCAPE '~' OR e.reason LIKE @pattern ESCAPE '~'

@@ -1,14 +1,13 @@
 import { CLAUDE_CONFIG } from '../../../config/claude/index.js';
 import { requestMonitoringEvaluation } from '../../../api/anthropic/messages/index.js';
 import { toIsoString } from '../../../common/utils/dates/index.js';
-import { SESSION_GAP_MS, monitoringIssueType } from '../../../common/monitoring/validation/index.js';
+import { SESSION_GAP_MS, SATISFACTION_SCORES, monitoringIssueType, normalizeMonitoringScore } from '../../../common/monitoring/validation/index.js';
 import { CUSTOMER_INTENT_INSTRUCTIONS, customerIntent, groundCustomerIntent } from '../../../common/monitoring/intent/index.js';
 import { logStage, safeErrorMetadata } from '../../../common/utils/timingLogger/index.js';
 import { isEscalatedMonitoringSession, monitoringSessionId } from '../sessions/index.js';
 import { resolveDocumentRequest } from '../../../common/rag/documentRequest/index.js';
 import { customerLinkMessage } from '../../../common/messaging/officialLinks/index.js';
 
-const SATISFACTION_SCORES = ['satisfied', 'neutral', 'unsatisfied'];
 const CONFIDENCE_LEVELS = ['high', 'medium', 'low'];
 
 function truncate(value, limit = 240) {
@@ -17,36 +16,25 @@ function truncate(value, limit = 240) {
     .slice(0, limit);
 }
 
-export const EVALUATION_PROMPT = `You review ONE monitored customer and AI bot session. Measure whether the AI
-completed its support task, not the customer's mood, a physical repair, or Zendesk's official CSAT/ticket status.
+export const EVALUATION_PROMPT = `You review ONE monitored customer and AI bot session. Score the AI's
+support work. This score is independent of the customer's mood, physical repair, and Zendesk's official CSAT or ticket status.
 Return only one JSON object, without markdown, with exactly these fields:
-{"customer_satisfaction":"satisfied|neutral|unsatisfied","human_required":false,"follow_up_required":false,"confidence":"high|medium|low","reason":"One concise sentence.","key_issue":null,"customer_intent":null}
-Choose customer_satisfaction from satisfied, neutral, unsatisfied; confidence from high,
+{"customer_satisfaction":"satisfied|unsatisfied","human_required":false,"follow_up_required":false,"confidence":"high|medium|low","reason":"One concise sentence.","key_issue":null,"customer_intent":null}
+Choose customer_satisfaction from satisfied or unsatisfied, and confidence from high,
 medium, low. key_issue may be a short string or null.
 ${CUSTOMER_INTENT_INSTRUCTIONS}
 key_issue briefly describes the customer's actual question; reason explains the satisfaction score.
 Score how well the customer's request was answered, across ALL topics:
-- satisfied: the bot meaningfully answers the customer's main question or gives useful,
-  relevant guidance addressing the core need, with no essential request left unanswered and
-  no unresolved negative feedback. Apply a slight positive lean in borderline satisfied-versus-neutral
-  cases: prefer satisfied when there is a substantive useful answer and the remaining gap is
-  only a minor omission, imperfect wording, or mild uncertainty about completeness. Do not
-  require a perfect or exhaustive answer, thanks, acknowledgement, or another customer reply.
-  Never choose neutral solely because the customer stopped replying after a useful answer.
-- neutral: there is no substantive useful answer yet, the response is mostly vague or irrelevant,
-  only asks for clarification, or leaves an essential part of the actual request pending.
-  A reply's presence, length, politeness, generic reassurance, or an agent offer alone does not
-  make it satisfied. Do not stretch the slight positive lean to cover a materially incomplete answer.
-- unsatisfied: the customer rejects the answer, reports that the problem still persists after
-  advice, or expresses dissatisfaction the bot fails to address; also use it for an ignored
-  request, a visible contradiction, or an unusable answer. An initial problem description
-  alone is not negative feedback on the bot's answer.
-Examples: a useful warranty explanation or actionable product-use instructions are satisfied
-without acknowledgement, even with a small nonessential omission. Answering the main question
-but omitting an optional extra detail can be satisfied; answering only one of two equally important
-questions is neutral. A clarification-only reply or "please wait" is neutral. "That did not work"
-with no subsequent resolution is unsatisfied. Apply the same rules to any other topic.
-Silence alone proves nothing; a substantive answer addressing the core need is the positive evidence.
+- satisfied: the bot gives relevant help or the session is pending or inconclusive without clear
+  evidence of a support failure. This includes partial answers, waiting for clarification or
+  required intake details, and useful answers without customer acknowledgement. Use the reason and
+  follow_up_required to show what remains pending.
+- unsatisfied: clear evidence of a support failure. Use this for unresolved reports that advice
+  failed, an unaddressed rejection or complaint about the reply, or a clearly wrong, ignored or
+  unusable response. An initial problem description alone does not establish this score.
+For example, a useful warranty explanation without a reply back is satisfied. A partial answer
+leaving another question pending, a relevant clarification, or a request to wait is also satisfied
+when no clear failure occurred. "That did not work" with no subsequent resolution is unsatisfied.
 Judge the requested deliverable. For information, instructions, model-location guidance, a product
 overview/list, or warranty steps, successful delivery is sufficient. Do not require the customer to
 try the steps, select a product, upload a receipt, complete a later human review, or confirm a repair
@@ -57,22 +45,20 @@ the supported next service step can satisfy a request for what to do next; do no
 diagnosis or self-service repair. A grounded answer acknowledging a limitation can still be useful.
 Conversely, a request to actually submit a claim, obtain a particular document, check a private order,
 or connect to a human is not completed merely by explaining the process or offering a form.
-For a requested link, document, manual or safety sheet, require an actual applicable link_buttons
-destination, an official inline link, a matching file attachment, or the customer's clear
+To credit delivery of a requested link, document, manual or safety sheet, require an applicable
+link_buttons destination, an official inline link, a matching file attachment, or the customer's clear
 confirmation of receipt. A label or promise in text does not establish delivery. Check the
 destination/filename against the requested model and document type. An unrelated button is not
 completion. Questions about the contents of a document can be satisfied by an answer in text.
 Do not credit a claimed submission, escalation, approval or human review just because the bot says
 it happened. Verified transfers are handled by the application outside this model's scoring.
-Requests for essential intake details alone remain neutral. A handoff invitation is not a transfer.
+Requests for essential intake details can be satisfied with a pending follow-up. A handoff invitation is not a transfer.
 Do not penalize the lack of an estimated wait time or private account access when neither is needed
 to answer the customer's question. Failed image access, repeated questions for already supplied
 details, generic fallback messages replacing needed help, fabricated facts, unfulfilled promises,
 and unresolved customer reports that advice failed must not be promoted to satisfied.
-Confidence reflects evidence strength: explicit confirmation is stronger than an answered
-request without feedback, but weaker confirmation or mild uncertainty must not by itself lower
-an otherwise supported satisfied score. Use confidence to express that uncertainty; do not use
-the positive lean when there is no useful answer or unresolved negative feedback remains.
+Confidence reflects evidence strength. Use it for uncertainty about the outcome. Missing
+feedback, a pending next step or an inconclusive exchange alone do not establish a failure.
 Set follow_up_required and human_required from actual outstanding needs, not missing feedback.
 Reason must describe the answered request or remaining problem; do not invent positive customer
 sentiment or a confirmed physical repair from instructions alone. Do not claim independently
@@ -160,7 +146,6 @@ export async function evaluateWithClaude(context) {
 
   const evaluation = parseMonitoringEvaluation(raw);
   if (evaluation.customer_satisfaction === 'satisfied' && !documentDeliveryVerified(context.session)) {
-    evaluation.customer_satisfaction = 'neutral';
     evaluation.confidence = 'medium';
     evaluation.follow_up_required = true;
     evaluation.reason = 'Delivery of the requested link or document could not be verified.';
@@ -188,9 +173,10 @@ export function parseMonitoringEvaluation(raw) {
     throw new Error('Claude returned invalid monitoring JSON');
   }
 
+  const score = normalizeMonitoringScore(result?.customer_satisfaction);
   const hasValidFields =
     result != null &&
-    SATISFACTION_SCORES.includes(result.customer_satisfaction) &&
+    SATISFACTION_SCORES.includes(score) &&
     CONFIDENCE_LEVELS.includes(result.confidence) &&
     typeof result.human_required === 'boolean' &&
     typeof result.follow_up_required === 'boolean' &&
@@ -211,7 +197,7 @@ export function parseMonitoringEvaluation(raw) {
   }
 
   return {
-    customer_satisfaction: result.customer_satisfaction,
+    customer_satisfaction: score,
     human_required: result.human_required,
     follow_up_required: result.follow_up_required,
     confidence: result.confidence,
@@ -277,6 +263,7 @@ export async function evaluateSession(ticket, session, messages) {
  */
 export function sessionEvaluationRecord(ticket, session, evaluation, now) {
   const evaluatedAt = toIsoString(now);
+  const score = normalizeMonitoringScore(evaluation.customer_satisfaction);
 
   return {
     session_id: monitoringSessionId(ticket.id, session),
@@ -292,10 +279,10 @@ export function sessionEvaluationRecord(ticket, session, evaluation, now) {
     message_count: session.messages.length,
     evaluation_due_at: toIsoString(Math.max(session.startedAt, session.lastCustomerAt + SESSION_GAP_MS)),
     report_date: evaluatedAt.slice(0, 10),
-    csat_score: evaluation.customer_satisfaction,
+    csat_score: score,
     reason: truncate(evaluation.reason, 4000),
     evaluated_at: evaluatedAt,
-    monitoring_status: evaluation.customer_satisfaction === 'escalated' ? 'escalated' : 'evaluated',
+    monitoring_status: score === 'escalated' ? 'escalated' : 'evaluated',
     confidence: evaluation.confidence,
     human_required: evaluation.human_required,
     follow_up_required: evaluation.follow_up_required,

@@ -842,3 +842,12 @@ export async function applyMessagingSchema(db, requestedSchema) {
   await db.request().batch(renderSchemaTemplate(template, schemaName));
   await verifyMessagingSchema(db, schemaName);
 }
+
+/** Update legacy satisfaction scores and return the count of reclassified sessions. */
+export async function applyMonitoringScoresSchema(db, requestedSchema) {
+  const schemaName = databaseSchema(requestedSchema);
+  await verifyTableDefinition(db, schemaName, 'bot_monitor_evaluations', monitoringEvaluations);
+  const template = await readFile(new URL('../../../migrations/008_monitor_satisfaction_scores.sql', import.meta.url), 'utf8');
+  const result = await db.request().batch(renderSchemaTemplate(template, schemaName));
+  return result.recordset[0].reclassified;
+}

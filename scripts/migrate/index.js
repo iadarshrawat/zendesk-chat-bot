@@ -7,6 +7,7 @@ import {
   applyHandoffSchema,
   applyHandoffTransferSchema,
   applyMessagingSchema,
+  applyMonitoringScoresSchema,
   databaseTarget,
   initializeCoreSchema
 } from '../../src/models/schema/index.js';
@@ -32,7 +33,8 @@ try {
   await applyHandoffSchema(pool, process.env.DB_SCHEMA);
   await applyHandoffTransferSchema(pool, process.env.DB_SCHEMA);
   await applyMessagingSchema(pool, process.env.DB_SCHEMA);
-  console.log(`SQL Server migration complete for ${target}, including the durable webhook inbox and link delivery evidence`);
+  const reclassified = await applyMonitoringScoresSchema(pool, process.env.DB_SCHEMA);
+  console.log(`SQL Server migration complete for ${target}. Monitoring sessions reclassified as satisfied: ${reclassified}.`);
 } catch (error) {
   console.error('SQL Server migration failed', safeErrorMetadata(error));
   process.exitCode = 1;

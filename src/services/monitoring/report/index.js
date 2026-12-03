@@ -7,7 +7,7 @@ import { getPool } from '../../../loaders/database/sql/index.js';
 import { completedSessionIds, escalatedTicketIds, saveMonitoringSession, correctMonitoringEscalation } from '../../../models/monitoring/index.js';
 import { listConfirmedHandoffTransfers } from '../../../models/handoff/index.js';
 import { deliveredLinksByMessageId } from '../../../models/linkDeliveries/index.js';
-import { SESSION_GAP_MS } from '../../../common/monitoring/validation/index.js';
+import { MONITORING_SCORES, SESSION_GAP_MS } from '../../../common/monitoring/validation/index.js';
 import { evaluateSession, escalatedEvaluation, sessionEvaluationRecord } from '../evaluation/index.js';
 import {
   detectMonitoringSessions,
@@ -189,13 +189,7 @@ async function processTicket(client, db, ticket, now) {
  * @returns {Object} The monitoring poll summary.
  */
 function summarizeResults(tickets, results, errors, excludedTickets) {
-  const scoreBreakdown = {
-    satisfied: 0,
-    neutral: 0,
-    unsatisfied: 0,
-    escalated: 0,
-    insufficient_data: 0
-  };
+  const scoreBreakdown = Object.fromEntries(MONITORING_SCORES.map(score => [score, 0]));
   for (const result of results) {
     scoreBreakdown[result.customer_satisfaction]++;
   }

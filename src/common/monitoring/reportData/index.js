@@ -1,4 +1,4 @@
-import { MONITORING_SCORES, monitoringIssueType } from '../validation/index.js';
+import { MONITORING_SCORES, SATISFACTION_SCORES, monitoringIssueType, normalizeMonitoringScore } from '../validation/index.js';
 import { customerIntentId } from '../intent/index.js';
 
 function iso(value) {
@@ -13,6 +13,7 @@ function iso(value) {
 export function sessionFromRow(row) {
   const result = {
     ...row,
+    score: normalizeMonitoringScore(row.score),
     record_id: row.session_id,
     external_id: row.session_id
   };
@@ -46,21 +47,22 @@ export function sessionFromRow(row) {
  */
 export function summarizeSessions(sessions) {
   const breakdown = Object.fromEntries(MONITORING_SCORES.map(score => [score, 0]));
+  const scoredTickets = new Set();
   for (const session of sessions) {
-    if (Object.hasOwn(breakdown, session.score)) {
-      breakdown[session.score] += 1;
+    const score = normalizeMonitoringScore(session.score);
+    if (Object.hasOwn(breakdown, score)) {
+      breakdown[score] += 1;
     }
+    if (SATISFACTION_SCORES.includes(score)) scoredTickets.add(session.ticket_id);
   }
-  const scored = breakdown.satisfied + breakdown.neutral + breakdown.unsatisfied;
+  const scored = breakdown.satisfied + breakdown.unsatisfied;
   const tickets = new Set(sessions.map(session => session.ticket_id)).size;
 
   return {
     total_tickets: tickets,
     distinct_tickets: tickets,
     total_sessions: sessions.length,
-    scored_tickets: new Set(
-      sessions.filter(session => ['satisfied', 'neutral', 'unsatisfied'].includes(session.score)).map(session => session.ticket_id)
-    ).size,
+    scored_tickets: scoredTickets.size,
     scored_sessions: scored,
     skipped_insufficient: breakdown.insufficient_data,
     csat_percent: scored ? Math.round((breakdown.satisfied / scored) * 100) : null,
@@ -78,10 +80,11 @@ export function summarizeMonitoringCounts(rows) {
   const sessionScores = Object.fromEntries(MONITORING_SCORES.map(score => [score, 0]));
   const ticketScores = { ...sessionScores };
   for (const row of rows) {
+    const score = normalizeMonitoringScore(row.score);
     const sessions = Number(row.session_count);
     const tickets = Number(row.ticket_count);
     if (
-      !MONITORING_SCORES.includes(row.score) ||
+      !MONITORING_SCORES.includes(score) ||
       !Number.isSafeInteger(sessions) ||
       sessions < 0 ||
       !Number.isSafeInteger(tickets) ||
@@ -90,10 +93,10 @@ export function summarizeMonitoringCounts(rows) {
     ) {
       throw new Error('Invalid monitoring summary counts');
     }
-    sessionScores[row.score] = sessions;
-    ticketScores[row.score] = tickets;
+    sessionScores[score] += sessions;
+    ticketScores[score] += tickets;
   }
-  const scored = sessionScores.satisfied + sessionScores.neutral + sessionScores.unsatisfied;
+  const scored = sessionScores.satisfied + sessionScores.unsatisfied;
 
   return {
     scope: 'search',
