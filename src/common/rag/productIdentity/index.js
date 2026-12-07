@@ -14,6 +14,43 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+// Retail labels append region and colour codes to the catalog model, often
+// without a separator: CZ40EBK-EC, CZ260EREC, CZ798BKCN, CZ2062c.
+const REGION_SUFFIX = /(?:ec|cn|ca|us|uk)$/;
+const VARIANT_SUFFIX = /(?:bk|wt|wh|gr|gy|sl|bl|bn|rd|w|b|c)$/;
+const MODEL_STEM = /^(?=.*[a-z])(?=.*\d)[a-z0-9]{4,}$/;
+
+/**
+ * List lookup keys for a model reference: the literal value first, then shorter
+ * stems with retail region/colour suffixes removed. Stems are only used after an
+ * exact match fails, so a real model containing these letters still wins.
+ * @param {string} reference - Customer-supplied model, SKU or item number.
+ * @returns {Array<string>} Unique lowercase keys, most specific first.
+ */
+export function modelReferenceVariants(reference) {
+  const literal = String(reference || '').normalize('NFKC').trim().toLowerCase();
+  const compact = compactIdentity(literal);
+  const variants = [literal, compact];
+  if (!MODEL_STEM.test(compact)) return [...new Set(variants.filter(Boolean))];
+  let stem = compact;
+  if (REGION_SUFFIX.test(stem) && MODEL_STEM.test(stem.replace(REGION_SUFFIX, ''))) {
+    stem = stem.replace(REGION_SUFFIX, '');
+    variants.push(stem);
+  }
+  for (let removed = 0; removed < 2 && VARIANT_SUFFIX.test(stem); removed += 1) {
+    const shorter = stem.replace(VARIANT_SUFFIX, '');
+    // Stop before a suffix strip would remove the model's own digits.
+    if (!MODEL_STEM.test(shorter) || !/\d[a-z]{0,3}$/.test(shorter)) break;
+    stem = shorter;
+    variants.push(stem);
+  }
+  return [...new Set(variants.filter(Boolean))];
+}
+
+function variantKeys(value) {
+  return modelReferenceVariants(value).map(compactIdentity);
+}
+
 function modelIdentifiers(product) {
   // Existing published catalogs can have empty modelIds while still retaining
   // an explicit model in specifications. Resolve those records without a rewrite.
@@ -98,6 +135,31 @@ export function resolveProductReference(reference, products = [], { truncated = 
       reference,
       embedded: true
     });
+  }
+
+  // A retail label variant (CZ40EBK-EC) and its catalog model (CZ40E) share a
+  // stem. Compare stems of both sides so either may carry the extra suffix.
+  // The most specific stem wins, so CZ40EBK-EC prefers CZ40EBK over CZ40E/CZ40EW.
+  const referenceStems = [...new Set(variantKeys(reference).slice(1))].filter(key => key !== referenceKey);
+  const identifierValues = product => [product.productId, ...(product.alternateProductIds || []), ...modelIdentifiers(product)];
+  for (const compareProductStems of [false, true]) {
+    for (const key of referenceStems) {
+      const variantMatches = distinctProducts.filter(product =>
+        identifierValues(product).some(value =>
+          compareProductStems ? variantKeys(value).includes(key) : compactIdentity(value) === key
+        )
+      );
+      if (variantMatches.length) {
+        return identityResult(variantMatches, { truncated, reference: variantMatches[0].productId });
+      }
+    }
+  }
+  // A customer may type the bare stem (CZ260ER) for a catalog colour variant (CZ260ERBK).
+  const productStemMatches = distinctProducts.filter(product =>
+    identifierValues(product).some(value => variantKeys(value).slice(1).includes(referenceKey))
+  );
+  if (productStemMatches.length && MODEL_STEM.test(referenceKey)) {
+    return identityResult(productStemMatches, { truncated, reference: productStemMatches[0].productId });
   }
 
   const referenceTerms = new Set(normalizedReference.split(' ').filter(Boolean));

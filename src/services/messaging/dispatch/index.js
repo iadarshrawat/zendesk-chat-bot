@@ -65,6 +65,10 @@ export async function processMessageEvent(event) {
                 error => ({ error })
               )
             : null;
+          // Lazy, read-only: a transfer uses it to hand agents a summary of the case.
+          event._loadCaseState = async () => (await (preparedContext
+            ? preparedContext.then(result => result.value || loadCustomerContext(event, conversation.id))
+            : loadCustomerContext(event, conversation.id)))[1] || {};
           try {
             if (await handleHandoffEvent(event, { informationalRequest: supportHoursQuestion })) return;
           } catch (error) {

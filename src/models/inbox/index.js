@@ -154,6 +154,16 @@ export function createSqlInbox({ pool = getPool, execute = executeBoundedSql } =
       return Boolean(result.recordset?.length);
     },
 
+    /** Whether the same customer already sent a later message that is still queued. */
+    async hasNewerConversationMessage(job) {
+      const result = await read(`SELECT TOP (1) 1 AS newer FROM ${table()}
+        WHERE conversation_id = @conversationId AND sequence_id > @sequenceId
+          AND event_type = 'conversation:message' AND status IN ('pending', 'processing')`,
+      { conversationId: job.conversation_id, sequenceId: job.sequence_id },
+      { conversationId: sql.NVarChar(128), sequenceId: sql.BigInt }, 'newer');
+      return Boolean(result.recordset?.length);
+    },
+
     async markDeliveryStarted(job, workerId, signal) {
       const result = await read(`UPDATE ${table()} SET delivery_started = 1
         OUTPUT inserted.event_id WHERE ${hasLease}`,
@@ -188,4 +198,6 @@ export function createSqlInbox({ pool = getPool, execute = executeBoundedSql } =
 }
 
 const inbox = createSqlInbox();
-export const { enqueueEvents, claimNext, renewLease, markDeliveryStarted, finishJob, snapshot: getInboxSnapshot } = inbox;
+export const {
+  enqueueEvents, claimNext, renewLease, markDeliveryStarted, finishJob, hasNewerConversationMessage, snapshot: getInboxSnapshot
+} = inbox;

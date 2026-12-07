@@ -8,11 +8,12 @@ const PRODUCT_SELECTION_LANGUAGE =
 const PURCHASE_REQUEST =
   /^(?:(?:please|kindly)\s+)?(?:buy|purchase)\s+\S|\b(?:where|how)\s+(?:(?:can|could|do) (?:i|we)|to)\s+(?:buy|purchase|order)\b|\b(?:can (?:i|we)|(?:i|we) (?:want|need) to)\s+(?:buy|purchase)\b|\b(?:purchase link|buying link|link to (?:buy|purchase)|in stock|out of stock|how much does .{1,80} cost)\b|\b(?:kaha+n?|kidhar)\s+(?:se\s+)?(?:buy|purchase|kharid\w*|mile\w*)\b|कहाँ से खरीद|कहां से खरीद/u;
 const HUMAN_SUPPORT_LANGUAGE =
-  /\b(?:agents?|human|person|staff|specialist|representatives?|tickets?|complaints?|claims?|escalat\w*|speak|talk|support team|customer service|someone|somebody)\b/i;
+  /\b(?:agents?|human|person|staff|specialist|representatives?|reps?|manager|supervisor|tickets?|complaints?|claims?|escalat\w*|speak|talk|support team|customer service|someone|somebody|call(?:\s*back)?|callback|phone|live chat)\b/i;
 const DIRECT_INFORMATION_REQUEST = /^(?:(?:please|kindly)\s+)?(?:find|compare|show|list|describe|explain|tell me about|give me)\b/i;
 const SIMPLE_GREETING = /^(?:hi|hello|hey|thanks|thank you|good (?:morning|afternoon|evening))[!.?\s]*$/i;
 const HOURS_REQUEST_START = /^(?:what(?:'?s| are| is)|(?:can|could|would) you (?:please )?(?:tell me|share|give me)|tell me(?: about)?|give me|show me|share|i (?:need|want)(?: to know)?|(?:may|can) i (?:know|get))\s+/i;
-const SUPPORT_HOURS = /^(?:(?:your|ur|the|aapke?|aapki) )?(?:(?:customer (?:support|service|care)|(?:live )?(?:agents?|support)(?: team)?|office|business|work(?:ing)?|opening|closing|operating) )?(?:(?:business|office|working) )?(?:hours?|huors?|timings?)(?: of operation)?$/i;
+// "you" covers the common "what is you operating hours" typo.
+const SUPPORT_HOURS = /^(?:(?:your|you|ur|the|aapke?|aapki) )?(?:(?:customer (?:support|service|care)|(?:live )?(?:agents?|support)(?: team)?|office|business|work(?:ing)?|opening|closing|operating) )?(?:(?:business|office|working) )?(?:hours?|huors?|timings?)(?: of operation)?$/i;
 const SUPPORT_OPENING_TIMES = /^(?:when|what time) (?:are you open|do you (?:open|close|work)|(?:is|does) (?:your )?(?:support(?: team)?|customer (?:service|support)) (?:open|close|operate|available)|(?:can|may) i (?:reach|call|contact) (?:you|(?:your )?(?:support(?: team)?|customer (?:service|support))))$/i;
 
 /** Recognize standalone questions about the support team's recurring schedule. */

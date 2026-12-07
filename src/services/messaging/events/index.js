@@ -19,6 +19,8 @@ import { contextualFallback } from '../../../common/messaging/fallback/index.js'
 import { getInboxDelivery } from '../../../common/messaging/delivery/index.js';
 import { hasMessageAttachment } from '../../../common/messaging/attachments/index.js';
 import { normalizeWarranty, warrantyCandidate } from '../../../common/messaging/warranty/index.js';
+import { applyDialogGuard } from '../../../common/messaging/dialog/index.js';
+import { combineUnansweredMessages } from '../../../common/messaging/burst/index.js';
 
 const ignoreBestEffortFailure = () => undefined;
 
@@ -153,7 +155,13 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
           // These reads are independent, so run them while the typing request is in flight.
           const prefetched = queueContext.preparedContext ? await queueContext.preparedContext : null;
           if (prefetched?.error) throw prefetched.error;
-          const [history, previousState, readError] = prefetched ? prefetched.value : await loadCustomerContext(event, conversationId);
+          const [loadedHistory, previousState, readError] = prefetched ? prefetched.value : await loadCustomerContext(event, conversationId);
+          // Answer a quick burst of messages as one request instead of one reply each.
+          const burst = hasMessageAttachment(message) ? { history: loadedHistory, question: messageBody, combined: 0 }
+            : combineUnansweredMessages(loadedHistory, messageBody);
+          const history = burst.history;
+          messageBody = burst.question;
+          if (burst.combined) logStage('turn.burst_combined', { messages: burst.combined + 1 });
 
           budget.check();
           logStage('turn.history_loaded', { historyChars: history.length });
@@ -218,6 +226,9 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
         timeoutMs: deliveryTimeout(RAG_CONFIG.conversation.stateSaveTimeoutMs ?? 1500)
       });
     }
+    // Never answer a second time with the same dead end or the same question.
+    const guard = applyDialogGuard(result, stateReadError ? {} : state || {});
+    if (guard) logStage('turn.dialog_guard', { reason: guard });
     const outgoing = await prepareHandoffReply(event, result);
     const displayReply = measureSyncStage('turn.reply_format', () => formatCustomerReply(result.reply));
     const delivered = await sendSunshineMessage(

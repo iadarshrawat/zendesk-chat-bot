@@ -13,7 +13,7 @@ const ANSWER_SCHEMA = {
       type: 'array',
       items: {
         type: 'string',
-        pattern: '^((PRODUCT|SOURCE) [1-9][0-9]*|CATALOG SUMMARY)$'
+        pattern: '^((PRODUCT|SOURCE) [1-9][0-9]*|CATALOG SUMMARY|SERVICE POLICY)$'
       }
     },
     pendingQuestion: {

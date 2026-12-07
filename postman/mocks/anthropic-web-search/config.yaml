@@ -1,0 +1,10 @@
+version: 1
+name: anthropic-web-search
+slug: anthropic-web-search
+protocol: http
+origin: api.anthropic.com
+interceptRequests: true
+scenarios:
+  - name: default
+    path: ./default.js
+    default: true

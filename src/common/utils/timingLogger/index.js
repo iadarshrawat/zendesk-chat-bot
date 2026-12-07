@@ -116,7 +116,7 @@ const BOOLEAN_FIELDS = new Set([
   'webSearchUsed'
 ]);
 const LABEL_LIST_FIELDS = new Set(['allowedLabels', 'rejectedLabels']);
-const SAFE_LABEL = /^(?:(?:PRODUCT|SOURCE) [1-9]\d{0,8}|CATALOG SUMMARY|UNRECOGNIZED [a-f0-9]{12})$/;
+const SAFE_LABEL = /^(?:(?:PRODUCT|SOURCE) [1-9]\d{0,8}|CATALOG SUMMARY|SERVICE POLICY|UNRECOGNIZED [a-f0-9]{12})$/;
 const SAFE_ERROR_CODE = /^[A-Z0-9_]{1,64}$/;
 const SAFE_ERROR_NAME = /^[A-Za-z]{1,64}$/;
 const SAFE_TIMEOUT_STAGE = new RegExp(

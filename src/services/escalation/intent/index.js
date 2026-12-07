@@ -21,6 +21,7 @@ Answer YES only if the customer clearly wants to:
 - Create or submit a support ticket
 - Speak with or be connected to a human agent
 - Escalate their issue to a support team member
+- Be called, phoned or called back by the company (e.g. "call me", "can someone call me at 555-0100")
 
 Answer NO for:
 - General questions or FAQs (e.g. about coverage, pricing, features, policies)

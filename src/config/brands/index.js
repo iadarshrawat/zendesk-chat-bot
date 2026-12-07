@@ -59,6 +59,7 @@ function buildBrand({
   widgetIds = [],
   widgetEnvName,
   instructions = '',
+  servicePolicy = '',
   officialDomains = [],
   avatarUrl = DEFAULT_AVATAR_URLS[key] || '',
   supportMode = DEFAULT_SUPPORT_POLICY.mode,
@@ -69,6 +70,7 @@ function buildBrand({
     displayName,
     widgetEnvName,
     instructions,
+    servicePolicy: typeof servicePolicy === 'string' ? servicePolicy : '',
     avatarUrl: normalizeAvatarUrl(avatarUrl),
     officialDomains: Object.freeze(officialDomains.map(domain => domain.trim().toLowerCase())),
     supportPolicy: readSupportPolicy({ mode: supportMode, followUpHours }),
@@ -124,6 +126,7 @@ function configuredBrands() {
       !brand.widgetIds.every(id => typeof id === 'string' && id.trim()) ||
       (brand.aliases != null && (!Array.isArray(brand.aliases) || !brand.aliases.every(alias => typeof alias === 'string'))) ||
       (brand.instructions != null && typeof brand.instructions !== 'string') ||
+      (brand.servicePolicy != null && typeof brand.servicePolicy !== 'string') ||
       (brand.officialDomains != null && (!Array.isArray(brand.officialDomains) ||
         !brand.officialDomains.every(domain => typeof domain === 'string' && /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/i.test(domain.trim()))))
     ) {
@@ -149,6 +152,19 @@ export function resolveSupportBrand(value) {
   return SUPPORT_BRANDS.find(brand => brand.key === key || brand.aliases.some(alias => normalizeKnowledgeKey(alias, '') === key)) || null;
 }
 
+/**
+ * Business-approved service policy text (returns, warranty steps, parts) used as
+ * citable evidence. Per-brand `servicePolicy` in SUPPORT_BRANDS_JSON wins over
+ * BOT_SERVICE_POLICY. Empty means the bot has no policy evidence beyond the knowledge base.
+ * @param {string} brand - Canonical tenant key, display name or configured alias.
+ * @returns {string} Policy text, bounded in size.
+ */
+export function getServicePolicy(brand) {
+  const supportBrand = resolveSupportBrand(brand);
+  const text = supportBrand?.servicePolicy?.trim() || process.env.BOT_SERVICE_POLICY?.trim() || '';
+  return text.replace(/\\n/g, '\n').slice(0, 4000);
+}
+
 /** The dedicated Comfort Zone widget supports this manufacturer exclusively. */
 export function getExclusiveProductManufacturer(brand) {
   return resolveSupportBrand(brand)?.key === 'comfort-zone' ? 'Comfort Zone' : null;
@@ -170,7 +186,7 @@ export function getSupportContext(brand) {
     ? `The Mr Brands Brands page (${PORTFOLIO_SOURCE_URL}) lists: ${PRODUCT_PORTFOLIO.map(item => item.name).join(', ')}. Public manufacturer catalogs supplement the configured support catalog. A manufacturer_range listing establishes product identity and its explicit facts, but does not establish Mr Brands distribution, stock, parts availability, warranty eligibility or authority to service the item. Public listing sources are not manuals or SDS documents. Preserve provenance and variant applicability; research missing specifications or manuals. The portfolio list is not an exhaustive support boundary.`
     : '';
   const exclusiveScope = getExclusiveProductManufacturer(brand)
-    ? 'This widget supports ONLY Comfort Zone products, including its heaters, fans and air conditioners, their documents, troubleshooting, parts and warranty questions. This manufacturer restriction takes precedence over any shared umbrella-business portfolio context. Other manufacturers are outside this widget\'s product support scope even if they belong to Mr Brands. Politely explain this boundary and invite a Comfort Zone product question; do not research, recommend, troubleshoot or prepare warranty claims for another manufacturer. For mixed requests, help with the Comfort Zone portion only. Company/contact questions about Comfort Zone remain in scope. An unlisted or unclear model is not proof of another manufacturer: clarify only the essential identity or research Comfort Zone official sources, and continue known Comfort Zone cases across follow-ups and corrections.'
+    ? 'This widget supports ONLY Comfort Zone products, including its heaters, fans, air conditioners, air purifiers, humidifiers, dehumidifiers and any other Comfort Zone appliance, their documents, troubleshooting, parts and warranty questions. A model number beginning with CZ is a Comfort Zone product. A product type alone (for example "air purifier" or "fireplace heater") never means another manufacturer. This manufacturer restriction takes precedence over any shared umbrella-business portfolio context. Other manufacturers are outside this widget\'s product support scope even if they belong to Mr Brands. Politely explain this boundary and invite a Comfort Zone product question; do not research, recommend, troubleshoot or prepare warranty claims for another manufacturer. For mixed requests, help with the Comfort Zone portion only. Company/contact questions about Comfort Zone remain in scope. An unlisted or unclear model is not proof of another manufacturer: clarify only the essential identity or research Comfort Zone official sources, and continue known Comfort Zone cases across follow-ups and corrections.'
     : '';
   return [configuredContext, portfolioContext, verifiedPortfolio, exclusiveScope].filter(Boolean).join('\n\n');
 }

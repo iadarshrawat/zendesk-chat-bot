@@ -22,6 +22,9 @@ function canonicalEvidenceLabel(value) {
   if (/^CATALOG[\s_-]+SUMMARY$/.test(label)) {
     return 'CATALOG SUMMARY';
   }
+  if (/^SERVICE[\s_-]+POLICY$/.test(label)) {
+    return 'SERVICE POLICY';
+  }
 
   const match = /^(PRODUCT|SOURCE)(?:\s*[:#_]\s*|\s+|-)?(\d{1,9})$/.exec(label);
   const number = match ? Number(match[2]) : 0;

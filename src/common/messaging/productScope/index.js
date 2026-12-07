@@ -19,7 +19,20 @@ export function outsideProductScopeReply(brand) {
   };
 }
 
+// Comfort Zone model numbers start with CZ (CZ230ER, CZ40EBK-EC, CZ2062c).
+const OWN_MODEL_PREFIX = { comfortzone: /^cz[\s-]?\d/i };
+
+function ownModelReference(exclusive, plan) {
+  const pattern = OWN_MODEL_PREFIX[String(exclusive).toLowerCase().replace(/[^a-z0-9]/g, '')];
+  return Boolean(pattern && pattern.test(String(plan.filters?.productName || '').trim()));
+}
+
 export function outsidePlannedProductScope(brand, plan = {}) {
-  return Boolean(getExclusiveProductManufacturer(brand) && (plan.productScope === 'out_of_scope' ||
-    (plan.supportGoal !== 'company' && isOutsideProductManufacturer(brand, plan.filters?.manufacturerBrand))));
+  const exclusive = getExclusiveProductManufacturer(brand);
+  if (!exclusive) return false;
+  const namedOtherManufacturer = isOutsideProductManufacturer(brand, plan.filters?.manufacturerBrand);
+  // A planner out_of_scope guess cannot override our own model prefix unless
+  // another manufacturer is actually named (an air purifier CZ model stays ours).
+  if (plan.productScope === 'out_of_scope' && !namedOtherManufacturer && ownModelReference(exclusive, plan)) return false;
+  return plan.productScope === 'out_of_scope' || (plan.supportGoal !== 'company' && namedOtherManufacturer);
 }

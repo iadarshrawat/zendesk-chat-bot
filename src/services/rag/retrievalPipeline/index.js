@@ -1,11 +1,18 @@
 import { normalizeFilterValue, normalizeKnowledgeKey } from '../../../common/rag/normalization/index.js';
 import { hasStructuredFilters, uniqueQueries } from '../../../common/rag/queryPlan/index.js';
-import { resolveProductReference, productIdentifiers, isConflictingProductChunk } from '../../../common/rag/productIdentity/index.js';
+import {
+  resolveProductReference,
+  productIdentifiers,
+  isConflictingProductChunk,
+  modelReferenceVariants
+} from '../../../common/rag/productIdentity/index.js';
 import { contextualFallbackQuery } from '../../../common/messaging/context/index.js';
 import { renderProductEvidence, evidenceFingerprint } from '../../../common/rag/evidenceContext/index.js';
 import { logStage, measureStage, measureSyncStage, safeErrorMetadata } from '../../../common/utils/timingLogger/index.js';
 import { checkResponseBudget, isResponseTimeout } from '../../../common/utils/responseBudget/index.js';
-import { resolveSupportBrand } from '../../../config/brands/index.js';
+import { resolveSupportBrand, getServicePolicy } from '../../../config/brands/index.js';
+
+const POLICY_SUPPORT_GOALS = new Set(['warranty', 'return', 'purchase', 'troubleshooting', 'maintenance', 'company', 'other']);
 
 const SINGLE_PRODUCT_SUPPORT_GOALS = new Set(['setup', 'operation', 'troubleshooting', 'maintenance', 'warranty', 'return']);
 
@@ -197,6 +204,13 @@ function finish(state, config) {
       if (chunks.length) {
         sections.push(renderChunkEvidence(chunks, sources));
       }
+      // Business-approved service rules let the bot answer the questions agents
+      // answered by hand (returns window, warranty steps, parts availability).
+      const servicePolicy = POLICY_SUPPORT_GOALS.has(plan.supportGoal) ? getServicePolicy(state.brandKey) : '';
+      if (servicePolicy) {
+        sources.push({ label: 'SERVICE POLICY', type: 'policy', sourceName: 'Configured service policy' });
+        sections.push(`[SERVICE POLICY] Business-approved customer service policy (applies to every product of this support brand):\n${servicePolicy}`);
+      }
 
       const hasCatalogEvidence =
         plan.intent === 'catalog' && !hasStructuredFilters(plan.filters) && (state.catalogSummary?.totalProducts || 0) > 0;
@@ -217,7 +231,7 @@ function finish(state, config) {
         context,
         productEvidenceText,
         dynamicEvidenceText,
-        hasResults: products.length > 0 || chunks.length > 0 || hasCatalogEvidence
+        hasResults: products.length > 0 || chunks.length > 0 || hasCatalogEvidence || Boolean(servicePolicy)
       };
       result.evidenceFingerprint = evidenceFingerprint(result);
       logStage('rag.context_size', {
@@ -490,8 +504,24 @@ export function createRetrievalPipeline({
             : Promise.resolve(null),
           !reference || otherFilters ? searchCatalog() : Promise.resolve(null)
         ]);
-        if (exact.status === 'fulfilled') referenceCatalog = exact.value;
-        else {
+        if (exact.status === 'fulfilled') {
+          referenceCatalog = exact.value;
+          // Retail labels add region/colour codes (CZ40EBK-EC for CZ40E). Retry
+          // the exact lookup with shorter stems only after the literal value misses.
+          if (reference && !referenceCatalog?.products?.length) {
+            for (const variant of modelReferenceVariants(reference).slice(1, 4)) {
+              const stemmed = await measureStage(
+                'rag.reference_variant_lookup',
+                () => searchStructuredProducts(brandKey, { productName: variant }, { withMetadata: true, exactReference: true }),
+                { brandKey }
+              );
+              if (stemmed?.products?.length) {
+                referenceCatalog = stemmed;
+                break;
+              }
+            }
+          }
+        } else {
           if (isResponseTimeout(exact.reason)) throw exact.reason;
           errors.push('reference_lookup');
           logStage('rag.reference_lookup_failed', safeErrorMetadata(exact.reason));

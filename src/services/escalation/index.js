@@ -9,6 +9,8 @@ import { isAgentActive } from '../../common/messaging/ownership/index.js';
 import {
   acceptsAgentOffer,
   acceptsAgentConnectionRequest,
+  acceptsPendingAgentOffer,
+  requestsHumanDirectly,
   cancelsAgentRequest,
   confirmsAgentRequest,
   needsFormHelp,
@@ -29,6 +31,7 @@ import { logStage, measureStage, safeErrorMetadata } from '../../common/utils/ti
 import { getHandoffCategories, sendHandoffForm, readHandoffForm, deliveredMessageId } from './forms/index.js';
 import { wantsHumanSupport } from './intent/index.js';
 import { hasMessageAttachment } from '../../common/messaging/attachments/index.js';
+import { caseSummaryLines, findCallbackPhone } from '../../common/messaging/dialog/index.js';
 
 export * from './forms/index.js';
 export * from './intent/index.js';
@@ -150,12 +153,14 @@ async function sendHandoffMessage(event, text) {
 async function startIntake(event) {
   const supportPolicy = supportPolicyFor(event);
   const categories = await getHandoffCategories();
+  const text = event.payload.message.content?.text || event.payload.message.content?.markdownText || '';
+  const callbackPhone = findCallbackPhone(text) || event._handoff?.data?.callbackPhone || '';
   await transition(event, {
     attemptId: randomUUID(),
     status: 'form_sending',
     offerMessageId: null,
     formMessageId: null,
-    data: { categories, supportPolicy, lastEventId: eventId(event) }
+    data: { categories, supportPolicy, lastEventId: eventId(event), ...(callbackPhone ? { callbackPhone } : {}) }
   });
   const prompt = supportPolicy.mode === 'follow_up' ? customerMessages.followUpFormPrompt : customerMessages.formPrompt;
   const response = await sendHandoffForm(event.payload.conversation.id, categories, { prompt, brandId: event.payload.conversation.brandId });
@@ -243,15 +248,42 @@ async function reconcileTransfer(event) {
  * @param {Object} event - Customer event with form_submitted or safely retryable failed state.
  * @returns {Promise<void>} Completes transfer or retains accurate failed/uncertain state.
  */
+/**
+ * Post what the bot already learned, so the agent does not ask again. Best effort:
+ * a missing case state or a failed send never blocks the transfer itself.
+ * @param {Object} event - Customer event with handoff state and optional case loader.
+ * @returns {Promise<boolean>} Whether a summary was delivered.
+ */
+async function sendCaseSummary(event) {
+  if (event._handoff.data.caseSummarySent || typeof event._loadCaseState !== 'function') return false;
+  try {
+    const caseState = await event._loadCaseState();
+    const lines = caseSummaryLines(caseState || {});
+    const phone = event._handoff.data.callbackPhone || findCallbackPhone(event._handoff.data.formData?.description);
+    if (phone && !lines.some(line => line.startsWith('- Callback number:'))) lines.push(`- Callback number: ${phone}`);
+    if (!lines.length) return false;
+    await sendSunshineMessage(event.payload.conversation.id, `${customerMessages.caseSummaryHeading}\n\n${lines.join('\n')}`, {
+      brandId: event.payload.conversation.brandId
+    });
+    return true;
+  } catch (error) {
+    if (error.code === 'INBOX_LEASE_LOST') throw error;
+    logStage('handoff.case_summary_skipped', safeErrorMetadata(error));
+    return false;
+  }
+}
+
 async function transferToAgent(event) {
   const formData = event._handoff.data.formData;
   if (!formData) throw new Error('Validated form details are required for transfer');
   const supportPolicy = supportPolicyFor(event);
   const hours = supportPolicy.mode === 'live' ? await isWithinBusinessHours(new Date(), { includeMessage: false }) : null;
+  const summarySent = await sendCaseSummary(event);
   const state = await transition(event, {
     status: 'transferring',
     data: {
       ...event._handoff.data,
+      ...(summarySent ? { caseSummarySent: true } : {}),
       supportPolicy,
       lastEventId: eventId(event),
       transferMessageId: event.payload.message.id,
@@ -362,10 +394,12 @@ export async function handleHandoffEvent(event, { informationalRequest = false }
     return true;
   }
   if (!text && !explicitAcceptance) return !hasMessageAttachment(message);
-  const acceptsCurrentOffer = explicitAcceptance || acceptsAgentOffer(text) || acceptsAgentConnectionRequest(text);
+  const acceptsCurrentOffer = explicitAcceptance || acceptsAgentOffer(text) || acceptsAgentConnectionRequest(text) ||
+    (offerPending && acceptsPendingAgentOffer(text));
   if (state?.status === 'offer_pending' && acceptsCurrentOffer) {
-    if (storedOfferStage(state) === 'invitation') await sendBackendOffer(event, 'confirmation');
-    else await startIntake(event);
+    // A "yes" to either stage is consent; the intake form is the final explicit
+    // step, so a second Yes/Cancel confirmation only made customers repeat themselves.
+    await startIntake(event);
     return true;
   }
   if (state?.status === 'failed' && state.data.formData) {
@@ -391,6 +425,11 @@ export async function handleHandoffEvent(event, { informationalRequest = false }
       return true;
     }
   }
+  // A clear connection command is consent even if the offer delivery was unconfirmed.
+  if (state?.status === 'offer_sending' && requestsHumanDirectly(text)) {
+    await startIntake(event);
+    return true;
+  }
   if (state?.status === 'offer_sending' && (acceptsCurrentOffer || asksHandoffStatus(text))) {
     await sendBackendOffer(event, storedOfferStage(state));
     return true;
@@ -412,23 +451,25 @@ export async function handleHandoffEvent(event, { informationalRequest = false }
     return true;
   }
   if (informationalRequest || acceptsAgentOffer(text) || cancelsAgentRequest(text)) return false;
-  let requested;
-  try {
-    requested = await wantsHumanSupport(text);
-  } catch (error) {
-    logStage('handoff.classifier_unavailable', safeErrorMetadata(error));
-    return false;
+  // Unambiguous requests ("Agent", "connect me to a human") skip the slower
+  // classifier and keep working when the model is unavailable.
+  let requested = requestsHumanDirectly(text);
+  if (!requested) {
+    try {
+      requested = await wantsHumanSupport(text);
+    } catch (error) {
+      logStage('handoff.classifier_unavailable', safeErrorMetadata(error));
+      return false;
+    }
   }
   if (!requested) return false;
   if (state?.status === 'failed' && state.data.formData) await sendHandoffMessage(event, customerMessages.handoffFailed);
   else if (['form_pending', 'form_sending'].includes(state?.status))
     await sendHandoffMessage(event, state.status === 'form_pending' ? customerMessages.formReminder : customerMessages.formDeliveryUnknown);
   else {
-    // A clear human request accepts a delivered invitation, but still needs
-    // the separate button confirmation before opening intake.
-    const offerStage = state?.status === 'offer_pending'
-      ? 'confirmation' : state?.status === 'offer_sending' ? storedOfferStage(state) : 'invitation';
-    await sendBackendOffer(event, offerStage);
+    // An explicit human request is the customer's consent. Open intake directly;
+    // submitting the form remains the final step before any transfer.
+    await startIntake(event);
   }
   return true;
 }

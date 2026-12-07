@@ -9,8 +9,9 @@ export const customerMessages = Object.freeze({
   missingAccessoryProductQuestion: 'Which product or model is the missing part or accessory for?',
   missingAccessoryReview: product =>
     `For the missing part or accessory for ${product}, our support team needs to review replacement options and verify any applicable warranty coverage. Availability, coverage and any cost still need confirmation.`,
-  agentSuggestion: "If you'd like, I can help you connect with our support team here.",
-  followUpAgentSuggestion: "If you'd like, I can help request an agent follow-up for you here.",
+  agentSuggestion: "If you'd like, I can help you connect with our support team here. Just reply “yes” and I'll share a short request form.",
+  followUpAgentSuggestion:
+    "If you'd like, I can help request an agent follow-up for you here. Just reply “yes” and I'll share a short request form.",
   agentOffer: "Would you like to continue with an agent request? Please choose Yes or Cancel below. I'll ask for the details needed to request support.",
   followUpAgentOffer: "Would you like to continue with an agent follow-up request? Please choose Yes or Cancel below. I'll ask for the details needed to request support.",
   formPrompt: 'To request help from an agent, complete and submit the form below. Sending a chat message does not submit the form.',
@@ -35,6 +36,7 @@ export const customerMessages = Object.freeze({
   handoffUnavailable:
     'I cannot verify your agent-request status right now. I have not confirmed a new submission or transfer. Please try again shortly.',
   handoffCancelled: 'Your pending agent request is cancelled. What else can I help you with?',
+  caseSummaryHeading: '**Summary for our support team** (so you will not need to repeat yourself)',
   outsideHours: 'Our live agents are unavailable outside business hours. Please try again during business hours.',
   supportHours: (timeZone, hours) => `**Our regular support hours**\n\n${hours}\n\nTimes are shown in ${timeZone}.`,
   supportHoursUnavailable: "I couldn't confirm our support hours right now. You can still ask for help here.",

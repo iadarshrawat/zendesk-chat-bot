@@ -1,0 +1,119 @@
+{
+  "products": [
+    {
+      "productId": "CZ111WT",
+      "alternateProductIds": [
+        "CZ111RD"
+      ],
+      "brand": "Comfort Zone",
+      "distributor": "Mr. Brands LLC",
+      "productName": "Comfort Zone 10-inch Turbo Table Fan",
+      "category": "fan",
+      "productUse": "home",
+      "useCases": [
+        "indoor",
+        "residential",
+        "air circulation",
+        "home",
+        "office"
+      ],
+      "materials": [],
+      "colors": [],
+      "price": null,
+      "availability": null,
+      "warrantyMonths": 12,
+      "description": "Comfort Zone 10-inch Turbo Table Fan. Refer to the linked updated source manual for verified operation and specifications.",
+      "specifications": {
+        "model": "CZ111WT"
+      },
+      "attributes": {
+        "sourceFiles": [
+          "CZ111WT, CZ111RD.Instruction Manual.01.pdf"
+        ],
+        "overallConstructionMaterialSpecified": false,
+        "sourceNotes": []
+      },
+      "features": [],
+      "ragSummary": "Comfort Zone 10-inch Turbo Table Fan, distributed by Mr. Brands LLC. The linked image-free manual transcription contains the source instructions, specifications, warnings, care information, troubleshooting, and warranty text recoverable from the supplied PDF.",
+      "manualPaths": [
+        "manuals/028_CZ111WT_CZ111WT_CZ111RD_Instruction_Manual_01_RAG.pdf",
+        "manuals/CZ111WT_Documentation_Links.json"
+      ],
+      "documentationUrl": "https://support.mrbrands.com/hc/en-us/articles/46204396542996-Comfort-Zone-10in-Square-Turbo-Fan-Item-No-CZ111WT-CZ111RD",
+      "supportArticleUrls": [
+        "https://support.mrbrands.com/hc/en-us/articles/46204396542996-Comfort-Zone-10in-Square-Turbo-Fan-Item-No-CZ111WT-CZ111RD"
+      ],
+      "manualUrls": [
+        "https://support.mrbrands.com/hc/article_attachments/46204369551380"
+      ],
+      "safetyDataSheetUrls": [],
+      "documentUrls": [
+        "https://support.mrbrands.com/hc/article_attachments/46204369551380"
+      ],
+      "documentLinks": [
+        {
+          "type": "support_article",
+          "url": "https://support.mrbrands.com/hc/en-us/articles/46204396542996-Comfort-Zone-10in-Square-Turbo-Fan-Item-No-CZ111WT-CZ111RD",
+          "title": "Comfort Zone - 10in Square Turbo Fan (Item No - CZ111WT, CZ111RD)",
+          "articleId": "46204396542996",
+          "matchedIdentifiers": [
+            {
+              "identifier": "CZ111WT",
+              "method": "product_id"
+            },
+            {
+              "identifier": "CZ111RD",
+              "method": "catalog_alias"
+            },
+            {
+              "identifier": "CZ111WT",
+              "method": "catalog_model"
+            },
+            {
+              "identifier": "CZ111WT",
+              "method": "supplied_manual_filename"
+            },
+            {
+              "identifier": "CZ111RD",
+              "method": "supplied_manual_filename"
+            }
+          ],
+          "verifiedBy": "published_public_zendesk_article_inventory"
+        },
+        {
+          "type": "instruction_manual",
+          "url": "https://support.mrbrands.com/hc/article_attachments/46204369551380",
+          "title": "CZ111WT, CZ111RD.Instruction Manual.01.pdf",
+          "articleId": "46204396542996",
+          "articleUrl": "https://support.mrbrands.com/hc/en-us/articles/46204396542996-Comfort-Zone-10in-Square-Turbo-Fan-Item-No-CZ111WT-CZ111RD",
+          "attachmentId": "46204369551380",
+          "matchedIdentifiers": [
+            {
+              "identifier": "CZ111WT",
+              "method": "product_id"
+            },
+            {
+              "identifier": "CZ111RD",
+              "method": "catalog_alias"
+            },
+            {
+              "identifier": "CZ111WT",
+              "method": "catalog_model"
+            },
+            {
+              "identifier": "CZ111WT",
+              "method": "supplied_manual_filename"
+            },
+            {
+              "identifier": "CZ111RD",
+              "method": "supplied_manual_filename"
+            }
+          ],
+          "verifiedBy": "public_attachment_filename_identifies_manual",
+          "checkedAt": "2026-11-02T09:11:48.885163+00:00"
+        }
+      ],
+      "documentationLinkStatus": "available"
+    }
+  ]
+}

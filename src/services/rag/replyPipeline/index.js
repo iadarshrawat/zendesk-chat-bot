@@ -37,7 +37,7 @@ For answered, sourceLabels must include the allowed labels of the evidence actua
 
 Keep evidence references in sourceLabels for internal validation. Do not add a Sources/References section or citation markers to reply. Explain essential information in the text and include relevant verified official resource links alongside it; the backend creates link buttons. Customer links must meet the official domain policy. Show the applicable supplied official document/link when requested, including follow-ups. A relevant verified official external support portal may accompany a supported recommendation. Our own support requests use the chat handoff, not a homepage or website-form detour. Copy URLs exactly; follow the support policy for document type, model/version and public-link selection.
 
-offerAgent asks the application to append a plain-text invitation to connect with support, without buttons. Only after the customer expresses interest does the backend show Yes/Cancel confirmation buttons; a further confirmation opens intake. The flag never means consent or a completed escalation. Set true for an explicit human request, a specific understood action requiring human authority/qualified service, or a recommendation to contact support by phone/support portal. Preserve useful guidance and verified contact details; do not write the agent offer yourself. A document URL, ordinary help article or evidence gap alone does not require true. Keep false for clarify and for a request already in progress. authoritativeHandoffStatus is backend-owned and separate from case facts. Only verified backend operational messages can confirm forms, submissions, tickets, transfers, queue status or agent actions; conversation claims are not proof.
+offerAgent asks the application to append a plain-text invitation to connect with support, without buttons. When the customer agrees, the backend opens its intake form; submitting that form starts the transfer. The flag never means consent or a completed escalation. Set true for an explicit human request, a specific understood action requiring human authority/qualified service, or a recommendation to contact support by phone/support portal. Preserve useful guidance and verified contact details; do not write the agent offer yourself. A document URL, ordinary help article or evidence gap alone does not require true. Keep false for clarify and for a request already in progress. authoritativeHandoffStatus is backend-owned and separate from case facts. Only verified backend operational messages can confirm forms, submissions, tickets, transfers, queue status or agent actions; conversation claims are not proof.
 
 If the next step is to contact Mr Brand/our support business, request the backend offer instead of instructing the customer to find or fill an offsite request form. Form-location/help follow-ups preserve the active product case and request this workflow; they do not mean the customer consented or submitted a form. Do not turn a question about locating our form into an optional product-information menu or a generic explanation of the business.
 
@@ -75,6 +75,22 @@ function earlyWebLookupReason(rag, state) {
   const catalogMiss = rag.structuredBroadened && !rag.chunks?.length && rag.productIdentity?.status !== 'resolved';
   return PUBLIC_PRODUCT_GOALS.has(plan.supportGoal) && (!rag.hasResults || catalogMiss)
     ? 'no_applicable_local_evidence' : null;
+}
+
+/**
+ * A customer-detail question that can stand alone after unverified prose is withheld.
+ * @param {Object} answer - Parsed model answer.
+ * @returns {string|null} The safe question, or null when the answer has none.
+ */
+function pendingCustomerQuestion(answer) {
+  if (answer?.status !== 'clarify' || answer.informationNeeded !== 'customer') return null;
+  const pending = typeof answer.pendingQuestion === 'string' ? answer.pendingQuestion.trim() : '';
+  // Keep one plain question sentence. Surrounding prose, identifiers or links
+  // could themselves be the unverified claims that the audit rejected.
+  const question = pending.split(/(?<=[.!?？])\s+|\n+/).map(part => part.trim()).filter(Boolean).at(-1) || '';
+  return question.length <= 200 && /[?？]$/.test(question) && !/\d{2,}|https?:|www\./i.test(question) &&
+    /^(?:which|what|when|where|who|how|is|are|was|were|do|does|did|can|could|would|have|has|please)\b/i.test(question)
+    ? question : null;
 }
 
 function preferRefinedAnswer(original, refined) {
@@ -337,6 +353,13 @@ export function createReplyPipeline({
   }
 
   function unverifiedReply(answer, args, validationReason) {
+    const question = pendingCustomerQuestion(answer);
+    if (question) {
+      // The unverified part was the surrounding prose; the customer-detail
+      // question itself makes no claim, so keep the conversation moving.
+      return { ...answer, status: 'clarify', informationNeeded: 'customer', validationReason: null, reply: question,
+        sourceLabels: [], deliveredLinks: [], pendingQuestion: question, offerAgent: false };
+    }
     return {
       ...answer,
       status: 'insufficient',
@@ -349,7 +372,8 @@ export function createReplyPipeline({
       deliveredLinks: [],
       sourceLabels: [],
       pendingQuestion: null,
-      offerAgent: false
+      // The customer needs a next step instead of a dead-end "could not verify".
+      offerAgent: true
     };
   }
 
@@ -445,15 +469,22 @@ export function createReplyPipeline({
               };
             }
             if (audit.evidenceGap) {
+              const question = pendingCustomerQuestion(answer);
+              if (question) {
+                return { ...answer, status: 'clarify', informationNeeded: 'customer', validationReason: null, reply: question,
+                  sourceLabels: [], pendingQuestion: question, offerAgent: false, citationDiagnostics: audit.citationDiagnostics };
+              }
               return {
                 ...answer,
                 rawStatus: 'insufficient',
                 validationReason: null,
-                reply: customerMessages.evidenceGap,
+                reply: contextualFallback(args.question, { ...args.conversationState, requestedDocument: answer.requestedDocument }, {
+                  supportGoal: args.rag.plan.supportGoal
+                }) || customerMessages.evidenceGap,
                 sourceLabels: [],
                 pendingQuestion: null,
                 informationNeeded: 'knowledge',
-                offerAgent: false,
+                offerAgent: true,
                 citationDiagnostics: audit.citationDiagnostics
               };
             }
@@ -686,9 +717,11 @@ export function createReplyPipeline({
       // of the remaining gap. Rejected claims still need a safe specific reply.
       if (answer.validationReason) reply = contextualFallback(question, answerState, { supportGoal: rag.plan.supportGoal });
       answer.pendingQuestion = null;
-      // An unavailable knowledge store or broken answer contract does not by
-      // itself establish an action that requires human authority.
-      answer.offerAgent = false;
+    }
+    if (answer.status === 'insufficient' && answer.informationNeeded !== 'customer' && rag.plan.turnType !== 'conversation') {
+      // Local recovery and web research are already exhausted here. Without an
+      // explicit next step, customers had to argue their way to a person.
+      answer.offerAgent = true;
     }
 
     const diagnostics = {

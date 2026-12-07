@@ -83,6 +83,31 @@ export function acceptsAgentOffer(text) {
   return ACCEPTANCE.test(String(text || '').trim());
 }
 
+// While our invitation is the latest question, customers answer it in their own
+// words ("Yes please god bless", "yes, I would like a human agent"). Anything
+// hedged, negated or asking a new question still goes to the normal pipeline.
+const PENDING_AFFIRMATIVE = /^(?:yes|yess+|yeah|yea|yep|yup|ya|sure|ok(?:ay)?|absolutely|definitely|of course|go ahead|please (?:do|connect|go ahead|yes)|haan|han|ha|ji|bilkul|हाँ|हां|जी)\b/i;
+const PENDING_HEDGE =
+  /[?？]|\b(?:no|not|don't|do not|never|cancel|wait|but|however|instead|first|before|later|maybe|nahi|nahin|what|how|why|where|which|when|can you|could you)\b/i;
+
+// Bare requests such as "Agent", "real person please" or "I need a human".
+const DIRECT_HUMAN_REQUEST =
+  /^(?:(?:hi|hello|hey)[,!\s]+)?(?:(?:i (?:want|need)(?: to (?:speak|talk) (?:to|with))?|give me|get me|let me (?:speak|talk) (?:to|with)|(?:can|could|may) i (?:get|have|speak to|talk to|speak with|talk with)|please)\s+)?(?:(?:an?|the|a real|real|live|human|actual)\s+){0,2}(?:agents?|humans?|person|representatives?|reps?|operator|customer service|support team|someone real)(?:\s+please)?[.!\s]*$/i;
+
+/** A short, unambiguous request for a person; the LLM classifier handles everything else. */
+export function requestsHumanDirectly(text) {
+  const value = String(text || '').normalize('NFKC').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  return value.length <= 80 && (DIRECT_HUMAN_REQUEST.test(value) || acceptsAgentConnectionRequest(value));
+}
+
+/** Accept a plain-language "yes" to the invitation that is currently pending. */
+export function acceptsPendingAgentOffer(text) {
+  const value = String(text || '').normalize('NFKC').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  if (!value || value.length > 140) return false;
+  if (acceptsAgentOffer(value) || acceptsAgentConnectionRequest(value)) return true;
+  return PENDING_AFFIRMATIVE.test(value) && !PENDING_HEDGE.test(value);
+}
+
 /** A clear response to an existing invitation must work even if the model is unavailable. */
 export function acceptsAgentConnectionRequest(text) {
   return CONNECTION_REQUEST.test(String(text || '').trim().replace(/[’‘]/g, "'"));
@@ -188,7 +213,8 @@ function sentenceOffersAgent(sentence) {
   if (declarative) {
     // A negative/reporting prefix must not turn "I don't think we can ..."
     // into an offer. A later explicit "but I can ..." starts a new clause.
-    const prefix = sentence.slice(0, declarative.index).split(/\b(?:but|however|instead)\b|;/i).at(-1);
+    // "…can't fix this — in that case I can connect you" starts a new clause at the dash.
+    const prefix = sentence.slice(0, declarative.index).split(/\b(?:but|however|instead)\b|;|\s[—–-]\s|[—–]/i).at(-1);
     const recipient = sentence.slice(declarative.index + declarative[0].length, declarative.index + declarative[0].length + 140);
     const asksForAgent = declarative[1].toLowerCase() !== 'request' || DIRECT_AGENT_CHOICE.test(recipient);
     if (!NEGATED_OFFER_PREFIX.test(prefix) && asksForAgent && AGENT_RECIPIENT.test(recipient)) return true;

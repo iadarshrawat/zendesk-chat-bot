@@ -1,0 +1,11 @@
+simulation: zendesk-web-search
+routing: path
+mocks:
+  - name: anthropic-web-search
+    routeKey: anthropic
+    origin: api.anthropic.com
+    path: postman/mocks/anthropic-web-search
+  - name: sunshine-delivery
+    routeKey: sunshine
+    origin: api.smooch.io
+    path: postman/mocks/sunshine-delivery

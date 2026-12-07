@@ -1,5 +1,6 @@
 import { normalizeDocumentRequest } from '../../rag/documentRequest/index.js';
 import { normalizeWarranty } from '../warranty/index.js';
+import { normalizeDialog, updateDialog } from '../dialog/index.js';
 
 const DEFAULT_TEXT_LIMIT = 1_200;
 const COMPARISON_TEXT_LIMIT = 20_000;
@@ -58,6 +59,7 @@ export function normalizeConversationState(value = {}) {
     pendingQuestion: cleanText(state.pendingQuestion, 800),
     requestedDocument: normalizeDocumentRequest(state.requestedDocument),
     warranty: normalizeWarranty(state.warranty),
+    dialog: normalizeDialog(state.dialog),
     facts: facts
       .filter(fact => fact && typeof fact.key === 'string' && typeof fact.value === 'string' && typeof fact.evidence === 'string')
       .slice(-MAX_FACTS)
@@ -87,7 +89,7 @@ export function updateConversationState(previous, question, plan = {}, answer = 
   const topicChanged = plan.topicChanged === true && !correction;
   // An unrelated product question resets retrieval context, but must not erase
   // receipt evidence already collected for a separate pending human review.
-  let state = normalizeConversationState(topicChanged ? { warranty: previous?.warranty } : previous);
+  let state = normalizeConversationState(topicChanged ? { warranty: previous?.warranty, dialog: previous?.dialog } : previous);
   const productReference = cleanText(plan.filters?.productName, 200);
   // A correction must be in the current customer's words, not a model's guess
   // or a stale value copied from older case facts.
@@ -132,6 +134,8 @@ export function updateConversationState(previous, question, plan = {}, answer = 
   state.pendingQuestion =
     answer.status === 'clarify' ? cleanText(answer.pendingQuestion || answer.reply, 800) : cleanText(answer.pendingQuestion, 800);
   state.requestedDocument = normalizeDocumentRequest(plan.documentRequest);
+  // Only a delivered reply changes the streaks; a pre-generation preview keeps them.
+  state.dialog = updateDialog(state.dialog, answer.reply ? answer : {}, { question, topicChanged });
 
   return state;
 }
