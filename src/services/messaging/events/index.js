@@ -21,6 +21,8 @@ import { hasMessageAttachment } from '../../../common/messaging/attachments/inde
 import { normalizeWarranty, warrantyCandidate } from '../../../common/messaging/warranty/index.js';
 import { applyDialogGuard } from '../../../common/messaging/dialog/index.js';
 import { prepareOrderReply, noteOrderNumberRequest } from '../../orders/index.js';
+import { createThinkingStatus } from '../thinkingStatus/index.js';
+import { thinkingStatusText } from '../../../common/messaging/thinking/index.js';
 import { combineUnansweredMessages } from '../../../common/messaging/burst/index.js';
 
 const ignoreBestEffortFailure = () => undefined;
@@ -129,6 +131,14 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
       reserveMs: RAG_CONFIG.conversation.deliveryReserveMs ?? 12_000
     });
   const deliveryTimeout = timeoutMs => Math.min(timeoutMs, budget.deliveryRemaining());
+  // A slow turn shows a short status and hides the composer until the reply arrives.
+  const thinking = createThinkingStatus({
+    conversationId,
+    brandId: event.payload.conversation.brandId,
+    message,
+    sentAt: (event._receivedAt || budget.receivedAt) - (event._queueDelayMs || 0),
+    describe: () => thinkingStatusText({ hasAttachment: hasMessageAttachment(message), text: messageBody })
+  });
 
   logStage('turn.customer_input', {
     inputChars: typeof messageBody === 'string' ? messageBody.length : 0
@@ -224,6 +234,8 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
   // Do not blindly retry an ambiguous POST failure: it may already be delivered.
   let messageDelivered = false;
   try {
+    // No status may appear after the reply: stop a pending one and let one in flight land first.
+    await thinking.settle();
     if (retryStateRead) throw retryStateRead;
     if (intakeState && !stateReadError) {
       await getInboxDelivery()?.beforeStateWrite?.();
@@ -247,6 +259,7 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
       }
     );
     messageDelivered = true;
+    await thinking.afterReply();
     await confirmHandoffReply(event, delivered);
     logStage('turn.answer_sent', {
       outcome: result.status,
@@ -304,8 +317,11 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
         error.code === 'SUNSHINE_SEND_TIMEOUT' || isResponseTimeout(error) ? 'delivery_timeout_or_ambiguous' : 'message_post_failed',
       ...safeErrorMetadata(error)
     });
+    // The reply did not arrive (or may not have): never leave the composer hidden behind our status.
+    if (!messageDelivered) await thinking.release();
     throw error;
   } finally {
+    thinking.cancel();
     try {
       // Generation cancellation settles a pending typing-start. Stop cannot
       // overtake start, and cleanup runs even when delivery was uncertain.

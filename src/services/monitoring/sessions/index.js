@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isOfficialCustomerUrl } from '../../../common/messaging/officialLinks/index.js';
+import { isThinkingStatusText } from '../../../common/messaging/thinking/index.js';
 
 const CONVERSATION_EVENT_TYPES = ['Messaging::ConversationMessage', 'Comment'];
 const CUSTOMER_AUTHOR_TYPES = ['end-user', 'user', 'customer'];
@@ -168,6 +169,10 @@ export function normalizeConversationEvents(events, requesterId) {
 
     const isAutomatedNotification = /^(conversation with web user|this is an automated|ticket #\d+|notification)$/i.test(text);
     if (isAutomatedNotification) {
+      continue;
+    }
+    // "Looking into that…" status lines are progress indicators, not bot answers to evaluate.
+    if (speaker === 'Bot' && isThinkingStatusText(text)) {
       continue;
     }
 

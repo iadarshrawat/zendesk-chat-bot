@@ -13,6 +13,7 @@ import { getSupportBrandByWidgetId, resolveSupportBrand } from '../../../config/
 import { customerMessages } from '../../../lib/message/index.js';
 import { customerLinkMessage } from '../../../common/messaging/officialLinks/index.js';
 import { isCarrierTrackingUrl } from '../../../common/messaging/orders/index.js';
+import { isThinkingStatusMessage } from '../../../common/messaging/thinking/index.js';
 import { hasMessageAttachment } from '../../../common/messaging/attachments/index.js';
 import { getInboxDelivery } from '../../../common/messaging/delivery/index.js';
 import { saveDeliveredLinks } from '../../../models/linkDeliveries/index.js';
@@ -283,7 +284,8 @@ export async function getConversationHistory(conversationId, { beforeMessageId =
           return false;
         }
 
-        return !(message.author?.type === 'business' && text === IGNORED_HISTORY_MESSAGE);
+        // Status lines ("Looking into that…") are not answers and must not shape the next reply.
+        return !(message.author?.type === 'business' && text === IGNORED_HISTORY_MESSAGE) && !isThinkingStatusMessage(message);
       })
       .slice(-RAG_CONFIG.conversation.historyMessages)
       .map(message => {
