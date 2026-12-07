@@ -33,6 +33,16 @@ test('retail label suffixes resolve to the catalog model, preferring the most sp
 test('typos and phone requests reach the hours reply and the human-request check', () => {
   assert.equal(isSupportHoursQuestion('Hello what is you operating hours'), true);
   assert.equal(isSupportHoursQuestion('what is you favourite heater'), false);
+  // A space before the question mark used to defeat the match and send the question to the fallback.
+  for (const text of ['what is you working hours ?', 'what are your hours ?', 'business hours !', 'Hi there, what are your hours? thanks',
+    'are you open on Sunday?', 'what time do you close today?', 'what are your hours today', 'business hours on saturday',
+    'what are your working hours on weekends', 'are you open', 'is your support team open tomorrow?']) {
+    assert.equal(isSupportHoursQuestion(text), true, text);
+  }
+  for (const text of ['how many hours can the heater run?', 'are you open to returns?', 'today', 'when do you close the ticket?',
+    'what are the operating hours of the fan?', 'my heater stops after 2 hours on sunday']) {
+    assert.equal(isSupportHoursQuestion(text), false, text);
+  }
   for (const text of ['Call me!!!!', 'can someone call me back', 'I want a callback', 'phone number please']) {
     assert.equal(mightRequestHumanSupport(text), true, text);
   }

@@ -37,6 +37,27 @@ export const customerMessages = Object.freeze({
     'I cannot verify your agent-request status right now. I have not confirmed a new submission or transfer. Please try again shortly.',
   handoffCancelled: 'Your pending agent request is cancelled. What else can I help you with?',
   caseSummaryHeading: '**Summary for our support team** (so you will not need to repeat yourself)',
+  orderNumberRequest:
+    'I can check the shipping status for you. What is your order or PO number? It is usually shown on your order confirmation.',
+  orderNumberRetry: 'Please send just the order or PO number (for example: 12345678), and I will look up its tracking.',
+  orderNumberUnavailable: 'No problem. Our support team can help locate your order without the number.',
+  orderNumberCorrection: 'No problem. Please send the correct order, PO or tracking number, and I will check it.',
+  orderFound: (reference, lines, { buttons, total }) => [
+    `**Tracking for order ${reference}**`,
+    total > 1 ? `This order has ${total} tracking numbers.` : '',
+    lines.join('\n'),
+    buttons === 0
+      ? "Enter the tracking number on the carrier's website for the latest delivery status."
+      : buttons < total
+        ? "Tap a tracking button below for the latest delivery status. You can enter the other tracking numbers on the carrier's website."
+        : `Tap ${buttons === 1 ? 'the tracking button' : 'a tracking button'} below for the latest delivery status from the carrier.`
+  ].filter(Boolean).join('\n\n'),
+  orderNotFound: (reference, canRetry, kind = 'order') => [
+    `I couldn't find ${kind === 'order' ? 'tracking for order' : 'tracking number'} **${reference}** in our shipment records. This can mean the order has not shipped yet, or the number is different from the one in our records. If you bought it from a store or an online retailer, that retailer can give you its tracking.`,
+    canRetry ? 'If your confirmation shows a different number, send it here and I will check it.' : ''
+  ].filter(Boolean).join('\n\n'),
+  orderLookupUnavailable: "I can't check order tracking right now.",
+  orderLookupLimit: 'I have already checked several order numbers in this chat.',
   outsideHours: 'Our live agents are unavailable outside business hours. Please try again during business hours.',
   supportHours: (timeZone, hours) => `**Our regular support hours**\n\n${hours}\n\nTimes are shown in ${timeZone}.`,
   supportHoursUnavailable: "I couldn't confirm our support hours right now. You can still ask for help here.",

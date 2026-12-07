@@ -7,6 +7,7 @@ import {
   assertRuntimeConfiguration,
   startBackgroundRuntime,
   stopBackgroundRuntime,
+  warmOrderFeed,
   safeErrorMetadata
 } from './src/index.js';
 
@@ -54,6 +55,8 @@ async function start() {
   await once(server, 'listening');
   console.log(`HTTP server ready on port ${PORT}`);
   startBackgroundRuntime();
+  // Best effort: a failed first download is retried when a customer asks about an order.
+  warmOrderFeed();
 
   let shuttingDown = false;
 

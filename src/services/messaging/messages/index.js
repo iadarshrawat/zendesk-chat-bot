@@ -12,6 +12,7 @@ import { safeErrorMetadata, startStage } from '../../../common/utils/timingLogge
 import { getSupportBrandByWidgetId, resolveSupportBrand } from '../../../config/brands/index.js';
 import { customerMessages } from '../../../lib/message/index.js';
 import { customerLinkMessage } from '../../../common/messaging/officialLinks/index.js';
+import { isCarrierTrackingUrl } from '../../../common/messaging/orders/index.js';
 import { hasMessageAttachment } from '../../../common/messaging/attachments/index.js';
 import { getInboxDelivery } from '../../../common/messaging/delivery/index.js';
 import { saveDeliveredLinks } from '../../../models/linkDeliveries/index.js';
@@ -45,13 +46,18 @@ export function buildTextMessage(message, options = {}) {
   const text = formatted.text;
   const quickReplies = typeof message === 'object' ? message.quickReplies : null;
   const hasQuickReplies = quickReplies && quickReplies.length > 0;
+  // Carrier tracking buttons are built by the backend from the shipment feed,
+  // never taken from generated text, and only for exact carrier tracking pages.
+  const trackingLinks = (typeof message === 'object' && Array.isArray(message?.trackingLinks) ? message.trackingLinks : [])
+    .filter(link => isCarrierTrackingUrl(link?.uri))
+    .map(link => ({ text: String(link.text || '').replace(/[*_`<>]/g, '').trim().slice(0, 40) || 'Track package', uri: link.uri }));
   const actions = hasQuickReplies
     ? quickReplies.map(quickReply => ({
         type: 'reply',
         text: quickReply,
         payload: quickReply.toUpperCase().replace(/[^A-Z0-9]+/g, '_')
       }))
-    : formatted.links.map(link => ({ type: 'link', ...link }));
+    : [...trackingLinks, ...formatted.links].slice(0, 3).map(link => ({ type: 'link', ...link }));
 
   return {
     author: businessAuthor(brand),

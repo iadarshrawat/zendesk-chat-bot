@@ -53,7 +53,7 @@ Generated from the local source with npm run build:production.
 
 1. Install Node.js matching package.json, then run npm ci --omit=dev.
 2. Supply the environment settings listed in .env.example through your host.
-3. Apply reviewed SQL migrations through 007 to the configured database, then run npm start.
+3. Apply reviewed SQL migrations through 008 to the configured database, then run npm start.
 
 No credentials, node_modules, tests, mocks or local knowledge archives are included.
 Knowledge is retrieved from Cosmos at runtime. Ingestion remains an explicit maintenance command;

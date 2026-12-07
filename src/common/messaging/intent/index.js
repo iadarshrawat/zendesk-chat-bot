@@ -15,15 +15,24 @@ const HOURS_REQUEST_START = /^(?:what(?:'?s| are| is)|(?:can|could|would) you (?
 // "you" covers the common "what is you operating hours" typo.
 const SUPPORT_HOURS = /^(?:(?:your|you|ur|the|aapke?|aapki) )?(?:(?:customer (?:support|service|care)|(?:live )?(?:agents?|support)(?: team)?|office|business|work(?:ing)?|opening|closing|operating) )?(?:(?:business|office|working) )?(?:hours?|huors?|timings?)(?: of operation)?$/i;
 const SUPPORT_OPENING_TIMES = /^(?:when|what time) (?:are you open|do you (?:open|close|work)|(?:is|does) (?:your )?(?:support(?: team)?|customer (?:service|support)) (?:open|close|operate|available)|(?:can|may) i (?:reach|call|contact) (?:you|(?:your )?(?:support(?: team)?|customer (?:service|support))))$/i;
+const SUPPORT_OPEN_STATUS =
+  /^(?:(?:are|r) (?:you|u|you guys)|(?:are|is) your (?:office|team|support(?: team)?|customer (?:service|support))) (?:open|closed)$/i;
+// "...hours today", "are you open on Sunday" and "...on weekends" still ask for the weekly schedule.
+const HOURS_DAY_QUALIFIER =
+  /\s+(?:(?:on|for|this|next|during the|over the) )?(?:today|tonight|tomorrow|now|right now|weekends?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)$/i;
 
 /** Recognize standalone questions about the support team's recurring schedule. */
 export function isSupportHoursQuestion(value) {
+  // Strip trailing punctuation together with any space before it ("hours ?").
   const question = String(value || '').normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'")
-    .replace(/\s+/g, ' ').trim().replace(/[?.!,]+$/, '')
-    .replace(/^(?:(?:hi|hello|hey)[,\s]+)?(?:(?:please|kindly)\s+)?/, '')
-    .replace(/(?:,?\s+please|\s+kya (?:hai|hain|h)|\s+bata (?:do|dijiye))$/, '');
-  return SUPPORT_HOURS.test(question.replace(HOURS_REQUEST_START, '')) ||
-    SUPPORT_OPENING_TIMES.test(question) ||
+    .replace(/\s+/g, ' ').trim().replace(/[\s?.!,]+$/, '')
+    .replace(/^(?:(?:hi|hello|hey)(?: there)?[,!.\s]+)?(?:(?:please|kindly)\s+)?/, '')
+    .replace(/(?:,?\s+please|\s+kya (?:hai|hain|h)|\s+bata (?:do|dijiye)|[,.!?]*\s+(?:thanks|thank you|thx))$/, '')
+    .replace(/[\s?.!,]+$/, '');
+  const core = question.replace(HOURS_DAY_QUALIFIER, '');
+  return SUPPORT_HOURS.test(core.replace(HOURS_REQUEST_START, '')) ||
+    SUPPORT_OPENING_TIMES.test(core) ||
+    SUPPORT_OPEN_STATUS.test(core) ||
     /^(?:(?:आपके|आपकी) )?(?:ऑफिस|कार्यालय|सपोर्ट|ग्राहक सेवा) (?:के |का )?(?:समय|घंटे)(?: क्या (?:है|हैं))?$/u.test(question.replace(/।$/, ''));
 }
 

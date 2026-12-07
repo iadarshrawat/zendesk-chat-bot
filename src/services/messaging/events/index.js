@@ -20,6 +20,7 @@ import { getInboxDelivery } from '../../../common/messaging/delivery/index.js';
 import { hasMessageAttachment } from '../../../common/messaging/attachments/index.js';
 import { normalizeWarranty, warrantyCandidate } from '../../../common/messaging/warranty/index.js';
 import { applyDialogGuard } from '../../../common/messaging/dialog/index.js';
+import { prepareOrderReply, noteOrderNumberRequest } from '../../orders/index.js';
 import { combineUnansweredMessages } from '../../../common/messaging/burst/index.js';
 
 const ignoreBestEffortFailure = () => undefined;
@@ -171,7 +172,12 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
             retryStateRead = readError;
             throw readError;
           }
-          const prepared = await prepareCustomerInput({ message, text: messageBody, history, state, brand });
+          // Order tracking is answered from the shipment feed, not from generated text.
+          const orderTurn = hasMessageAttachment(message) ? null : await prepareOrderReply({ text: messageBody, state });
+          if (orderTurn) state = orderTurn.state;
+          const prepared = orderTurn?.result
+            ? { state, question: messageBody, result: orderTurn.result }
+            : await prepareCustomerInput({ message, text: messageBody, history, state, brand });
           budget.check();
           state = prepared.state;
           if (state.warranty && JSON.stringify(state.warranty) !== JSON.stringify(normalizeWarranty(previousState.warranty))) {
@@ -188,6 +194,7 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
             })
           );
           result.plan ||= { filters: {}, documentRequest: state.requestedDocument || 'none', turnType: 'follow_up', topicChanged: false };
+          state = noteOrderNumberRequest(state, result);
           budget.check();
         },
         { signal: budget.signal, timeoutMs: budget.remaining() }
@@ -233,7 +240,7 @@ export async function processCustomerMessage(event, conversationId, activeSwitch
     const displayReply = measureSyncStage('turn.reply_format', () => formatCustomerReply(result.reply));
     const delivered = await sendSunshineMessage(
       conversationId,
-      { ...outgoing, text: displayReply, brand: supportBrand },
+      { ...outgoing, text: displayReply, brand: supportBrand, trackingLinks: result.trackingLinks },
       {
         brandId: event.payload.conversation.brandId,
         timeoutMs: deliveryTimeout(RAG_CONFIG.conversation.sendTimeoutMs ?? 10_000)
