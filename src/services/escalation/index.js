@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { getSupportPolicy, getSupportBrandByWidgetId } from '../../config/brands/index.js';
+import { getSupportPolicy, getSupportBrandByWidgetId, getSupportPhone } from '../../config/brands/index.js';
 import { loadHandoff, saveHandoff } from '../../models/handoff/index.js';
 import { createSunshineClient } from '../../api/sunshine/client/index.js';
 import { passConversationControl, fetchSunshineConversation } from '../../api/sunshine/conversations/index.js';
@@ -24,7 +24,11 @@ import {
   recommendsOwnSupportContact,
   withoutOwnSupportFormDirections,
   asksForOwnSupportForm,
-  agentOfferClarification
+  agentOfferClarification,
+  lacksEmail,
+  wantsPhoneContact,
+  acknowledgesForm,
+  asksFormFields
 } from '../../common/messaging/handoff/index.js';
 import { customerMessages } from '../../lib/message/index.js';
 import { logStage, measureStage, safeErrorMetadata } from '../../common/utils/timingLogger/index.js';
@@ -47,6 +51,15 @@ function supportNamesFor(event) {
   } catch {
     // Unknown brands use the existing fallback; never infer another tenant.
     return [];
+  }
+}
+
+/** The business's configured support phone number for this widget's brand, or ''. */
+function supportPhoneFor(event) {
+  try {
+    return getSupportPhone(getSupportBrandByWidgetId(event.payload.conversation.brandId).key);
+  } catch {
+    return getSupportPhone(null);
   }
 }
 
@@ -147,23 +160,37 @@ async function sendHandoffMessage(event, text) {
 
 /**
  * Start or reopen intake, recording the attempt before sending instructions or a form.
+ * A customer who asks to be called, or has no email address, gets the phone-number form.
  * @param {Object} event - Customer event requesting intake.
+ * @param {Object} options - contact: 'email' | 'phone'; noEmail: the customer said they have no email.
  * @returns {Promise<void>} Resolves after a confirmed form message ID has been saved.
  */
-async function startIntake(event) {
+async function startIntake(event, { contact, noEmail = false } = {}) {
   const supportPolicy = supportPolicyFor(event);
   const categories = await getHandoffCategories();
   const text = event.payload.message.content?.text || event.payload.message.content?.markdownText || '';
   const callbackPhone = findCallbackPhone(text) || event._handoff?.data?.callbackPhone || '';
+  const phoneRequested = wantsPhoneContact(text);
+  const contactMethod = contact ||
+    (phoneRequested || noEmail || event._handoff?.data?.contactMethod === 'phone' ? 'phone' : 'email');
   await transition(event, {
     attemptId: randomUUID(),
     status: 'form_sending',
     offerMessageId: null,
     formMessageId: null,
-    data: { categories, supportPolicy, lastEventId: eventId(event), ...(callbackPhone ? { callbackPhone } : {}) }
+    data: { categories, supportPolicy, contactMethod, lastEventId: eventId(event), ...(callbackPhone ? { callbackPhone } : {}) }
   });
-  const prompt = supportPolicy.mode === 'follow_up' ? customerMessages.followUpFormPrompt : customerMessages.formPrompt;
-  const response = await sendHandoffForm(event.payload.conversation.id, categories, { prompt, brandId: event.payload.conversation.brandId });
+  const followUp = supportPolicy.mode === 'follow_up';
+  let prompt = contactMethod === 'phone'
+    ? (followUp ? customerMessages.followUpPhoneFormPrompt : customerMessages.phoneFormPrompt)
+    : (followUp ? customerMessages.followUpFormPrompt : customerMessages.formPrompt);
+  if (noEmail) prompt = `${customerMessages.noEmailLine} ${prompt}`;
+  // Someone asking to talk by phone also gets the number they can call, when the business set one.
+  const supportPhone = phoneRequested ? supportPhoneFor(event) : '';
+  if (supportPhone) prompt = `${customerMessages.callUsLine(supportPhone)}\n\n${prompt}`;
+  const response = await sendHandoffForm(event.payload.conversation.id, categories, {
+    prompt, brandId: event.payload.conversation.brandId, contact: contactMethod
+  });
   await transition(event, { status: 'form_pending', formMessageId: deliveredMessageId(response) });
 }
 
@@ -177,10 +204,12 @@ function handoffMetadata(data, supportMode) {
   const categoryTag = data.category.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
   const tags = ['escalated_to_agent', categoryTag];
   if (['live', 'follow_up'].includes(supportMode)) tags.push(supportMode);
+  if (data.phone) tags.push('phone_callback');
   const metadata = {
     reason: 'user_requested_agent',
     'dataCapture.systemField.tags': [...new Set(tags.filter(Boolean))].join(', '),
-    'dataCapture.systemField.requester.email': data.email,
+    // A phone-only request has no email; the number reaches the agent in the form and case summary.
+    ...(data.email ? { 'dataCapture.systemField.requester.email': data.email } : {}),
     'dataCapture.systemField.requester.name': data.name
   };
   if (/^\d+$/.test(data.category_id || '')) metadata['dataCapture.systemField.group_id'] = data.category_id;
@@ -195,6 +224,7 @@ function handoffMetadata(data, supportMode) {
 async function confirmTransfer(event) {
   const state = event._handoff;
   const policy = supportPolicyFor(event);
+  const phoneContact = Boolean(state.data.formData?.phone) || state.data.contactMethod === 'phone';
   const tracking = { ...state.data };
   delete tracking.formData;
   delete tracking.categories;
@@ -202,7 +232,7 @@ async function confirmTransfer(event) {
   await transition(event, { status: 'transferred', data: { ...tracking, confirmedAt: new Date().toISOString() } });
   const text =
     policy.mode === 'follow_up'
-      ? customerMessages.followUpHandoff(policy.followUpHours)
+      ? (phoneContact ? customerMessages.followUpPhoneHandoff : customerMessages.followUpHandoff)(policy.followUpHours)
       : state.data.withinHours === false
         ? customerMessages.afterHoursHandoff
         : customerMessages.handoff;
@@ -259,7 +289,9 @@ async function sendCaseSummary(event) {
   try {
     const caseState = await event._loadCaseState();
     const lines = caseSummaryLines(caseState || {});
-    const phone = event._handoff.data.callbackPhone || findCallbackPhone(event._handoff.data.formData?.description);
+    const formPhone = event._handoff.data.formData?.phone;
+    const phone = (formPhone && (findCallbackPhone(formPhone) || formPhone)) || event._handoff.data.callbackPhone ||
+      findCallbackPhone(event._handoff.data.formData?.description);
     if (phone && !lines.some(line => line.startsWith('- Callback number:'))) lines.push(`- Callback number: ${phone}`);
     if (!lines.length) return false;
     await sendSunshineMessage(event.payload.conversation.id, `${customerMessages.caseSummaryHeading}\n\n${lines.join('\n')}`, {
@@ -327,7 +359,7 @@ async function submitForm(event) {
   const state = event._handoff;
   const formData = readHandoffForm(event.payload.message, state);
   if (state?.status !== 'form_pending' || !formData) {
-    await sendHandoffMessage(event, customerMessages.formInvalid);
+    await sendHandoffMessage(event, state?.data?.contactMethod === 'phone' ? customerMessages.formInvalidPhone : customerMessages.formInvalid);
     return;
   }
   await transition(event, {
@@ -413,6 +445,16 @@ export async function handleHandoffEvent(event, { informationalRequest = false }
     }
   }
   if (['form_pending', 'form_sending'].includes(state?.status)) {
+    // An email-only form is a dead end for someone without email: offer the phone version.
+    if (lacksEmail(text) && state.data.contactMethod !== 'phone') {
+      await startIntake(event, { contact: 'phone', noEmail: true });
+      return true;
+    }
+    if (lacksEmail(text) && state.status === 'form_pending') {
+      // The open form already asks for a phone number; say so instead of a slow generic answer.
+      await sendHandoffMessage(event, customerMessages.phoneFormNoEmailNeeded);
+      return true;
+    }
     if (needsFormHelp(text) || ourFormHelp || (state.status === 'form_sending' && RETRY_REQUEST.test(text))) {
       await startIntake(event);
       return true;
@@ -422,6 +464,15 @@ export async function handleHandoffEvent(event, { informationalRequest = false }
         event,
         state.status === 'form_pending' ? customerMessages.formReminder : customerMessages.formDeliveryUnknown
       );
+      return true;
+    }
+    // Simple replies about the open form get an immediate answer instead of a slow knowledge lookup.
+    if (state.status === 'form_pending' && asksFormFields(text)) {
+      await sendHandoffMessage(event, customerMessages.formFieldsHelp(state.data.contactMethod));
+      return true;
+    }
+    if (state.status === 'form_pending' && acknowledgesForm(text)) {
+      await sendHandoffMessage(event, customerMessages.formAcknowledged(state.data.contactMethod));
       return true;
     }
   }
@@ -434,9 +485,14 @@ export async function handleHandoffEvent(event, { informationalRequest = false }
     await sendBackendOffer(event, storedOfferStage(state));
     return true;
   }
+  if (state?.status === 'offer_pending' && lacksEmail(text)) {
+    // "I don't have email" in reply to our offer still wants a person: open the phone form.
+    await startIntake(event, { contact: 'phone', noEmail: true });
+    return true;
+  }
   if (offerPending && (ourFormHelp || asksHandoffStatus(text))) {
-    // Help/status questions are not agreement. Repeat only the delivered stage.
-    await sendBackendOffer(event, storedOfferStage(state));
+    // Help/status questions are not agreement. Answer a status question, then repeat the delivered stage.
+    await sendBackendOffer(event, storedOfferStage(state), asksHandoffStatus(text) ? customerMessages.requestNotSentYet : '');
     return true;
   }
   if (explicitAcceptance) {
@@ -447,7 +503,7 @@ export async function handleHandoffEvent(event, { informationalRequest = false }
   // Form/link visibility is intake help only when an intake is actually pending.
   // Without that context, let ordinary document and website requests reach RAG.
   if (asksHandoffStatus(text) && (!state || state.status === 'cancelled')) {
-    await sendBackendOffer(event);
+    await sendBackendOffer(event, 'invitation', customerMessages.requestNotSentYet);
     return true;
   }
   if (informationalRequest || acceptsAgentOffer(text) || cancelsAgentRequest(text)) return false;

@@ -119,7 +119,10 @@ export const RAG_CONFIG = {
     plannerStageTimeoutMs: positiveInteger(process.env.BOT_PLANNER_STAGE_TIMEOUT_MS, 6000),
     historyTimeoutMs: positiveInteger(process.env.BOT_HISTORY_TIMEOUT_MS, 1500),
     attachmentTimeoutMs: positiveInteger(process.env.BOT_ATTACHMENT_TIMEOUT_MS, 6000),
-    evidenceTimeoutMs: positiveInteger(process.env.BOT_EVIDENCE_TIMEOUT_MS, 12000),
+    // BOT_IMAGE_READ_TIMEOUT_MS is the older name for the same photo/receipt reading limit.
+    evidenceTimeoutMs: positiveInteger(process.env.BOT_EVIDENCE_TIMEOUT_MS ?? process.env.BOT_IMAGE_READ_TIMEOUT_MS, 12000),
+    imageReaderEnabled: booleanValue(process.env.BOT_IMAGE_READER_ENABLED, true),
+    imageMaxBytes: Math.min(20_000_000, Math.max(1_000_000, positiveInteger(process.env.BOT_IMAGE_MAX_BYTES, 20_000_000))),
     stateTimeoutMs: positiveInteger(process.env.BOT_STATE_TIMEOUT_MS, 5000),
     handoffStateTimeoutMs: positiveInteger(process.env.BOT_HANDOFF_STATE_TIMEOUT_MS, 5000),
     stateSaveTimeoutMs: positiveInteger(process.env.BOT_STATE_SAVE_TIMEOUT_MS, 1500),

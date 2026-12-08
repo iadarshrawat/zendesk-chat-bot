@@ -27,7 +27,7 @@ export async function downloadAttachment(file, { get = axios.get } = {}) {
       if (!isTrustedAttachmentUrl(url)) throw attachmentError('ATTACHMENT_HOST_NOT_ALLOWED');
       const response = await get(url, {
         responseType: 'arraybuffer', timeout: Math.max(1, deadline - Date.now()), signal,
-        maxContentLength: 20_000_000, maxBodyLength: 20_000_000, maxRedirects: 0,
+        maxContentLength: RAG_CONFIG.conversation.imageMaxBytes, maxBodyLength: RAG_CONFIG.conversation.imageMaxBytes, maxRedirects: 0,
         validateStatus: status => status >= 200 && status < 400,
         headers: { Accept: 'image/*,application/pdf' }
       });

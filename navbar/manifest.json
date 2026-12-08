@@ -1,0 +1,33 @@
+{
+  "name": "AI Ticket Monitoring",
+  "author": {
+    "name": "Mr. Brands Support Platform",
+    "email": "support@mrbrands.com",
+    "url": "https://mrbrands.com"
+  },
+  "defaultLocale": "en",
+  "private": true,
+  "singleInstall": true,
+  "location": {
+    "support": {
+      "nav_bar": "assets/index.html"
+    }
+  },
+  "version": "1.6.0",
+  "frameworkVersion": "2.0",
+  "domainWhitelist": ["{{setting.monitoring_api_hostname}}"],
+  "parameters": [
+    {
+      "name": "monitoring_api_hostname",
+      "type": "text",
+      "required": true
+    },
+    {
+      "name": "monitoring_api_key",
+      "type": "text",
+      "required": true,
+      "secure": true,
+      "scopes": ["header"]
+    }
+  ]
+}

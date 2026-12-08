@@ -8,6 +8,8 @@ import {
   startBackgroundRuntime,
   stopBackgroundRuntime,
   warmOrderFeed,
+  warmKnowledgeStore,
+  supportBrandKeys,
   safeErrorMetadata
 } from './src/index.js';
 
@@ -57,6 +59,8 @@ async function start() {
   startBackgroundRuntime();
   // Best effort: a failed first download is retried when a customer asks about an order.
   warmOrderFeed();
+  // Best effort: open Cosmos and cache catalog summaries before the first customer question.
+  warmKnowledgeStore(supportBrandKeys());
 
   let shuttingDown = false;
 

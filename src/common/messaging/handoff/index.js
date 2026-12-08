@@ -132,8 +132,49 @@ export function asksTransferConfirmation(text) {
   return !/[?!]\s+\p{L}/u.test(question) && TRANSFER_QUESTIONS.some(pattern => pattern.test(question));
 }
 
+// "Will I hear back from them?", "when will an agent reply?", "will someone contact me?"
+const HEAR_BACK =
+  /\b(?:will|when will|how (?:long|soon)(?: until| before| will)?|is)\b[^.?!]{0,40}\b(?:hear back|get (?:a |any )?(?:reply|response|call|email)|(?:someone|somebody|anyone|an? agent|the agent|they|them|support|your team)\s+(?:contacts?|calls?|emails?|reach(?:es)?|repl(?:y|ies)|responds?|gets? back)|be contacted)\b/i;
+
 export function asksHandoffStatus(text) {
-  return WAITING.test(String(text || '')) || asksTransferConfirmation(text);
+  const value = String(text || '');
+  return WAITING.test(value) || HEAR_BACK.test(value) || asksTransferConfirmation(text);
+}
+
+// Owning or using an address, not receiving a message: "I did not get an email" is not this.
+const NO_EMAIL =
+  /\b(?:no|have no|don'?t have|do not have|doesn'?t have|does not have|haven'?t got|not have|without|can'?t use|cannot use|don'?t use|do not use)(?:\s+(?:an?|any|my|the))?\s+e-?mail(?:\s+(?:address|account|id))?\b|\be-?mail\b[^.?!]{0,25}\b(?:doesn'?t|does not|isn'?t|is not)\s+work/i;
+
+/** The customer cannot complete an email-based form ("I do not have email", "no email address"). */
+export function lacksEmail(text) {
+  return NO_EMAIL.test(String(text || '').replace(/[’‘]/g, "'"));
+}
+
+// "That would be ok", "sounds good", "ok thanks" while our form is open: agreement, not a new question.
+const FORM_ACKNOWLEDGEMENT =
+  /^(?:(?:that|it|this)(?:'s| is| would be| will be| sounds| seems)\s+|sounds\s+|(?:i|we) will\s+|will\s+)?(?:ok(?:ay)?|fine|good|great|perfect|alright|all right|sure|yes|yeah|yep|cool|thanks?|thank you|got it|do|do it|understood|noted)\b(?:[\s,.!]+(?:thanks?|thank you|please|i will|will do|ok(?:ay)?|great|then))*[\s.!]*$/i;
+// "What info do you need?", "what should I put in the form?"
+const FORM_FIELDS_QUESTION =
+  /^(?:(?:so|ok(?:ay)?|and)[,\s]+)?(?:what|which)\s+(?:(?:info(?:rmation)?|details?|data|fields?)\s+(?:do|does|would|will|should|did)\s+(?:you|i|they|the form)\b|(?:else\s+)?(?:do|does|would|will)\s+(?:you|they|the form)\s+need\b|should i\s+(?:put|enter|write|fill|include|send|give|provide)\b)/i;
+
+/** A short "ok" to the open form; it still has to be submitted. */
+export function acknowledgesForm(text) {
+  const value = String(text || '').normalize('NFKC').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  return value.length <= 60 && FORM_ACKNOWLEDGEMENT.test(value);
+}
+
+/** The customer asks what the open form needs. */
+export function asksFormFields(text) {
+  const value = String(text || '').normalize('NFKC').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  return value.length <= 120 && FORM_FIELDS_QUESTION.test(value);
+}
+
+const PHONE_CONTACT =
+  /\b(?:via|by|over the|on the|through)\s+(?:tele)?phone\b|\bphone\s+(?:call|me|support|rep|agent)\b|\bcall\s+(?:me|us|back)\b|\bcall\s*back\b|\bcallback\b|\b(?:talk|speak)\b[^.?!]{0,40}\b(?:phone|call)\b|\b(?:phone|contact|support)\s+number\b/i;
+
+/** The customer wants to be reached by phone, or asks for a phone number to call. */
+export function wantsPhoneContact(text) {
+  return PHONE_CONTACT.test(String(text || ''));
 }
 
 export function confirmsAgentRequest(text, payload) {

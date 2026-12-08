@@ -1,7 +1,7 @@
 import { parseJsonObject } from '../../../common/utils/json/index.js';
 import { logStage, measureStage, measureSyncStage } from '../../../common/utils/timingLogger/index.js';
 import { resolveEvidenceLabels, safeLabelDiagnostics } from '../../../common/rag/evidenceLabels/index.js';
-import { checkResponseBudget, isResponseTimeout } from '../../../common/utils/responseBudget/index.js';
+import { checkResponseBudget, getResponseBudget, isResponseTimeout } from '../../../common/utils/responseBudget/index.js';
 import { customerMessages } from '../../../lib/message/index.js';
 import { needsDocumentLookup, normalizeDocumentRequest, resolveDocumentRequest } from '../../../common/rag/documentRequest/index.js';
 import { asksForOwnSupportForm, agentOfferClarification } from '../../../common/messaging/handoff/index.js';
@@ -310,6 +310,20 @@ function parseCitationRepair(response, rag) {
  * @param {Object} options - Retrieval, recovery, generation, optional web search/citation repair and logger.
  * @returns {Function} The async grounded customer-reply function.
  */
+// Measured cost of one more research round (replayed customer chats): recovery is a second
+// retrieval plus an answer and audit (~10 s); web research is a search plus an answer (~12 s).
+// Starting one without that much time left only turns a usable answer into a timeout.
+// (A round that still overruns keeps the earlier valid answer via the turn's partial result.)
+const RECOVERY_RESERVE_MS = 10_000;
+const WEB_RESEARCH_RESERVE_MS = 12_000;
+const AUDIT_RETRY_RESERVE_MS = 6_000;
+
+/** Whether the current turn can still afford another research round; without a turn budget there is no limit. */
+function hasTimeFor(milliseconds) {
+  const budget = getResponseBudget();
+  return !budget || budget.remaining() >= milliseconds;
+}
+
 export function createReplyPipeline({
   retrieveKnowledge,
   recoverKnowledge,
@@ -334,21 +348,42 @@ export function createReplyPipeline({
 
   async function verifyReply(answer, args, counters) {
     if (answer.missingDocumentLink || typeof auditAnswer !== 'function') return answer;
-    counters.answerAuditCalls += 1;
-    try {
+    const runAudit = async () => {
+      counters.answerAuditCalls += 1;
       const response = await measureStage('rag.answer_audit', () => auditAnswer({ ...args, previousAnswer: answer }));
-      const audit = parseCitationRepair(response, args.rag);
-      if (audit.verified) {
-        return { ...answer, sourceLabels: audit.sourceLabels, citationDiagnostics: audit.citationDiagnostics };
+      try {
+        return parseCitationRepair(response, args.rag);
+      } catch (error) {
+        throw Object.assign(error, { malformedAudit: true });
       }
-      if (audit.claimFree && answer.status !== 'answered') return { ...answer, sourceLabels: [] };
-      logStage('rag.answer_audit_rejected', { reason: audit.evidenceGap ? 'insufficient_evidence' : 'unverified' });
+    };
+    let audit;
+    try {
+      audit = await runAudit();
     } catch (error) {
       checkResponseBudget();
-      logStage('rag.answer_audit_failed', { reason: 'audit_unavailable' });
-      // Unavailable verification is not permission to send the generated claims.
-      return unverifiedReply(answer, args, 'answer_audit_unavailable');
+      // A malformed or cut-off audit should not discard a good answer when time allows one retry.
+      // Provider errors and timeouts are not retried here: the SDK already retries those, and a
+      // second attempt would mostly spend the customer's wait.
+      if (error?.malformedAudit && hasTimeFor(AUDIT_RETRY_RESERVE_MS)) {
+        logStage('rag.answer_audit_retry', { reason: 'audit_unavailable' });
+        try {
+          audit = await runAudit();
+        } catch {
+          checkResponseBudget();
+        }
+      }
+      if (!audit) {
+        logStage('rag.answer_audit_failed', { reason: 'audit_unavailable' });
+        // Unavailable verification is not permission to send the generated claims.
+        return unverifiedReply(answer, args, 'answer_audit_unavailable');
+      }
     }
+    if (audit.verified) {
+      return { ...answer, sourceLabels: audit.sourceLabels, citationDiagnostics: audit.citationDiagnostics };
+    }
+    if (audit.claimFree && answer.status !== 'answered') return { ...answer, sourceLabels: [] };
+    logStage('rag.answer_audit_rejected', { reason: audit.evidenceGap ? 'insufficient_evidence' : 'unverified' });
     return unverifiedReply(answer, args, 'answer_evidence_rejected');
   }
 
@@ -601,7 +636,11 @@ export function createReplyPipeline({
     }
     const earlyLookup = earlyWebLookupReason(rag, answerState);
     if (earlyLookup && typeof searchWeb === 'function') {
-      rag = await findWebEvidence({ brand, question, rag, conversationState: answerState }, counters, earlyLookup);
+      if (hasTimeFor(WEB_RESEARCH_RESERVE_MS)) {
+        rag = await findWebEvidence({ brand, question, rag, conversationState: answerState }, counters, earlyLookup);
+      } else {
+        logStage('rag.web_search_skipped', { reason: 'response_budget' });
+      }
     }
     let answer = await ask(
       {
@@ -634,6 +673,10 @@ export function createReplyPipeline({
       // The first local lookup already lacks the requested public link. Search
       // for that document directly instead of another round of broad catalog chunks.
       recoverySkippedReason = 'document_link_missing';
+      logStage('rag.recovery_skipped', { reason: recoverySkippedReason });
+    } else if (answer.status === 'insufficient' && !rag.recoveryAttempted && !hasTimeFor(RECOVERY_RESERVE_MS)) {
+      // Too little time is left: deliver the honest answer we have instead of a timeout fallback.
+      recoverySkippedReason = 'response_budget';
       logStage('rag.recovery_skipped', { reason: recoverySkippedReason });
     } else if (answer.status === 'insufficient' && !rag.recoveryAttempted) {
       logStage('rag.recovery_requested', { reason: 'insufficient_evidence' });
@@ -676,14 +719,16 @@ export function createReplyPipeline({
 
     // Search only for missing knowledge. Customer clarification, conversation,
     // unrelated topics and broken answer contracts keep their existing flow.
-    if (
+    const webResearchUseful =
       typeof searchWeb === 'function' &&
       !counters.webSearchCalls &&
       answer.status === 'insufficient' &&
       answer.informationNeeded !== 'customer' &&
       !CONTRACT_FAILURES.has(answer.validationReason) &&
-      rag.plan.turnType !== 'conversation'
-    ) {
+      rag.plan.turnType !== 'conversation';
+    if (webResearchUseful && !hasTimeFor(WEB_RESEARCH_RESERVE_MS)) {
+      logStage('rag.web_search_skipped', { reason: 'response_budget' });
+    } else if (webResearchUseful) {
       const expanded = await findWebEvidence({ brand, question, rag, conversationState: answerState }, counters, 'insufficient_evidence');
       try {
         if (expanded.webSearchUsed) {

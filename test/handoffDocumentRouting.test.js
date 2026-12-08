@@ -676,10 +676,12 @@ test('the agent receives one summary of what the customer already shared before 
   await processMessageEvent(customerEvent('Can somebody please call me 929-365-0130'));
   assert.equal(fixture.state.status, 'form_pending');
   assert.equal(fixture.state.data.callbackPhone, '929-365-0130');
+  // Asking to be called opens the phone-number form instead of the email form.
+  assert.equal(fixture.state.data.contactMethod, 'phone');
   const submission = customerEvent('');
   submission.payload.message.quotedMessage = { message: { id: fixture.state.formMessageId } };
   submission.payload.message.content = { type: 'formResponse', fields: [
-    { name: 'name', text: 'Test Customer' }, { name: 'email', email: 'customer@example.test' },
+    { name: 'name', text: 'Test Customer' }, { name: 'phone', text: '(929) 365-0130' },
     { name: 'category', select: [{ name: 'general' }] }, { name: 'description', text: 'Heater does not turn on.' }
   ] };
   fixture.state.data.categories = [{ name: 'general', label: 'General support', groupId: null }];
@@ -880,11 +882,13 @@ test('form-help and handoff-status questions repeat the current offer stage with
       assert.equal(fixture.transfers.length, 0);
       assert.deepEqual(fixture.knowledge, []);
       assert.equal(fixture.sent.length, 1);
+      // A status question is answered (nothing was sent to the team yet) before the offer repeats.
+      const prefix = question === 'any update?' ? `${customerMessages.requestNotSentYet}\n\n` : '';
       if (stage === 'invitation') {
-        assert.equal(fixture.sent[0].text, customerMessages.agentSuggestion);
+        assert.equal(fixture.sent[0].text, prefix + customerMessages.agentSuggestion);
         assert.equal(fixture.sent[0].quickReplies, undefined);
       } else {
-        assert.equal(fixture.sent[0].text, customerMessages.agentOffer);
+        assert.equal(fixture.sent[0].text, prefix + customerMessages.agentOffer);
         assert.deepEqual(fixture.sent[0].quickReplies, customerMessages.confirmationButtons);
       }
     }

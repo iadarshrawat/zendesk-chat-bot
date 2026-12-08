@@ -8,7 +8,7 @@ import {
 } from '../queries/index.js';
 import { withRetry } from '../../../common/utils/retry/index.js';
 import { delay } from '../../../common/utils/delay/index.js';
-import { logStage, measureStage, startStage } from '../../../common/utils/timingLogger/index.js';
+import { logStage, measureStage, startStage, safeErrorMetadata } from '../../../common/utils/timingLogger/index.js';
 import { runBudgetedIO, checkResponseBudget } from '../../../common/utils/responseBudget/index.js';
 import { createHash } from 'node:crypto';
 import { stableStringify } from '../../../common/utils/json/index.js';
@@ -400,6 +400,23 @@ export async function searchStructuredProducts(brandKey, filters = {}, { withMet
  * @param {string} brandKey - Canonical support-brand key and knowledge partition.
  * @returns {Promise<Object>} The existing catalog summary.
  */
+/**
+ * Open the Cosmos container and load each brand's catalog summary at startup, so the first
+ * customer question does not pay the cold-start cost (seconds) inside its response budget.
+ * Best effort: a failure here only means the first question loads them instead.
+ * @param {Array<string>} brandKeys - Configured support brand keys.
+ * @returns {Promise<void>} Resolves when warm-up finished or gave up.
+ */
+export async function warmKnowledgeStore(brandKeys = []) {
+  try {
+    await ensureKnowledgeContainer();
+    await Promise.all(brandKeys.map(brandKey => getCatalogSummary(brandKey).catch(() => null)));
+    logStage('cosmos.warmup', { outcome: 'ready' });
+  } catch (error) {
+    logStage('cosmos.warmup_failed', safeErrorMetadata(error));
+  }
+}
+
 export async function getCatalogSummary(brandKey) {
   const span = startStage('cosmos.catalog_summary', { brandKey });
   try {

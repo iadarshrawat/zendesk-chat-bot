@@ -2,7 +2,7 @@ import { getPool } from '../../loaders/database/sql/index.js';
 import { safeErrorMetadata } from '../../common/utils/timingLogger/index.js';
 import { monitoringIssues, monitoringPage, monitoringSummary } from '../../models/monitoring/index.js';
 import { reportFilters } from '../../middlewares/validation/monitoring/index.js';
-import { sessionFromRow, summarizeSessions, summarizeMonitoringCounts, rankIssueCounts } from '../../common/monitoring/reportData/index.js';
+import { sessionFromRow, summarizeMonitoringCounts, rankIssueCounts } from '../../common/monitoring/reportData/index.js';
 
 /**
  * Validate a search, read one session page, and return the existing summary and cursor response.
@@ -40,9 +40,8 @@ export async function generateReport(req, res) {
       generated_at: new Date().toISOString(),
       date_range: { from: filters.from, to: filters.to },
       applied_filters: { intent: filters.intent || null },
-      summary: summarizeSessions(sessions),
+      // Overview totals come from /summary for the whole search; a page carries only its sessions.
       sessions,
-      tickets: sessions,
       pagination: {
         limit: filters.limit,
         has_more: page.hasMore,

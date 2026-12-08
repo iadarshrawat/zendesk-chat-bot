@@ -17,6 +17,22 @@ export const customerMessages = Object.freeze({
   formPrompt: 'To request help from an agent, complete and submit the form below. Sending a chat message does not submit the form.',
   followUpFormPrompt:
     'To request follow-up from an agent, complete and submit the form below. Sending a chat message does not submit the form.',
+  phoneFormPrompt:
+    'To have an agent contact you by phone, complete and submit the form below with your phone number. Sending a chat message does not submit the form.',
+  followUpPhoneFormPrompt:
+    'To request a call back from our support team, complete and submit the form below with your phone number. Sending a chat message does not submit the form.',
+  noEmailLine: 'No problem, you can use a phone number instead of an email address.',
+  phoneFormNoEmailNeeded:
+    "That's fine. The form above asks for your phone number, not an email address. Please complete and submit it so our team can call you.",
+  callUsLine: phone => `You can also call our support team at ${phone}.`,
+  formAcknowledged: contact => contact === 'phone'
+    ? 'Great. Please complete and submit the form above with your phone number so our team can call you. Sending a chat message does not submit the form.'
+    : 'Great. Please complete and submit the form above so our support team can follow up. Sending a chat message does not submit the form.',
+  formFieldsHelp: contact =>
+    `The form asks for your name, your ${contact === 'phone' ? 'phone number' : 'email address'}, an issue category and a short description of the problem. If you have them, include the product model and order number in the description. Please complete and submit the form above; sending a chat message does not submit it.`,
+  requestNotSentYet: 'Not yet. Our support team only receives this chat after you send a request.',
+  formInvalidPhone:
+    'I could not validate that submission. Please use the latest form and complete your name, a valid phone number, category, and issue description. Say “show the form again” if you need a new form.',
   formReminder:
     'I have not recorded a completed form for this agent request. Please complete and submit the latest form above. If you cannot see it, say “show the form again”. You can also cancel the request or continue asking product questions.',
   formInvalid:
@@ -29,6 +45,8 @@ export const customerMessages = Object.freeze({
     'Your conversation has been transferred to the support team outside scheduled business hours. An agent’s reply may wait until business hours; I do not have a wait-time estimate.',
   followUpHandoff: hours =>
     `Your request has been sent to our support team. An agent will contact you by email within ${hours} ${hours === 1 ? 'hour' : 'hours'}. You do not need to wait in this chat.`,
+  followUpPhoneHandoff: hours =>
+    `Your request has been sent to our support team. An agent will contact you at the phone number you provided within ${hours} ${hours === 1 ? 'hour' : 'hours'}. You do not need to wait in this chat.`,
   handoffFailed: 'The transfer did not complete. Your submitted details are saved. Say “try again” to retry, or cancel the agent request.',
   handoffUnknown:
     'I cannot confirm the transfer status right now. I have not confirmed that an agent has joined. Please ask for a status update rather than submitting another request.',
@@ -58,6 +76,12 @@ export const customerMessages = Object.freeze({
   ].filter(Boolean).join('\n\n'),
   orderLookupUnavailable: "I can't check order tracking right now.",
   orderLookupLimit: 'I have already checked several order numbers in this chat.',
+  partPurchaseRequest:
+    "Understood, you'd like to buy the part rather than make a warranty claim. I can't check part availability or prices in this chat, but our support team can tell you whether that part is available for your model.",
+  warrantySummaryReady:
+    'The summary above already includes everything you shared, so you will not need to repeat it to our support team.',
+  photoDetailsUnreadable:
+    'Thanks for the photo. I could not read a model number or product details from it. Please type the model number from the product label, or send a closer, well-lit photo of the whole label.',
   thinkingDefault: 'Looking into that for you…',
   thinkingDocument: 'Finding that document for you…',
   thinkingFile: 'Taking a look at your file…',

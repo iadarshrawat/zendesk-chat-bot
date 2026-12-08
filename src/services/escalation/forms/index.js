@@ -40,14 +40,18 @@ export async function getHandoffCategories() {
  * @param {Object} options - Optional mode-specific instruction text and conversation brandId.
  * @returns {Promise<Object>} The delivered form response, including its message ID.
  */
-export async function sendHandoffForm(conversationId, categories, { prompt = customerMessages.formPrompt, brandId } = {}) {
+export async function sendHandoffForm(conversationId, categories, { prompt = customerMessages.formPrompt, brandId, contact = 'email' } = {}) {
   await sendSunshineMessage(conversationId, prompt, { brandId });
+  // Customers without an email address can still reach a person with a phone number.
+  const contactField = contact === 'phone'
+    ? { type: 'text', name: 'phone', label: 'Phone Number', required: true }
+    : { type: 'email', name: 'email', label: 'Email Address', required: true };
   return measureStage('sunshine.form_send', () =>
     sendSunshineForm(
       conversationId,
       [
         { type: 'text', name: 'name', label: 'Your Name', required: true },
-        { type: 'email', name: 'email', label: 'Email Address', required: true },
+        contactField,
         {
           type: 'select',
           name: 'category',
@@ -86,20 +90,19 @@ export function readHandoffForm(message, state) {
     return typeof result === 'string' ? result.trim() : '';
   };
   const name = value('name');
-  const email = value('email');
   const description = value('description');
   const category = state.data.categories?.find(item => item.name === value('category'));
-  if (
-    !name ||
-    name.length > 200 ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
-    email.length > 254 ||
-    !description ||
-    description.length > 4000 ||
-    !category
-  )
-    return null;
-  return { name, email, description, category: category.label, category_id: category.groupId };
+  if (!name || name.length > 200 || !description || description.length > 4000 || !category) return null;
+  const routing = { name, description, category: category.label, category_id: category.groupId };
+  if (state.data.contactMethod === 'phone') {
+    const phone = value('phone');
+    const digits = phone.replace(/\D/g, '').length;
+    if (!/^[+\d\s().-]{7,30}$/.test(phone) || digits < 7 || digits > 15) return null;
+    return { ...routing, phone };
+  }
+  const email = value('email');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return null;
+  return { ...routing, email };
 }
 
 /**

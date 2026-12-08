@@ -23,7 +23,10 @@ const VALID_SUPPORT_GOALS = new Set([
   'other'
 ]);
 const VALID_TURN_TYPES = new Set(['new_question', 'follow_up', 'correction', 'conversation']);
-const PHYSICAL_PART = /\b(?:remotes?|remote controls?|controllers?|accessor(?:y|ies)|parts?|components?|motors?|blades?|filters?|fuses?|batter(?:y|ies)|cords?|switches?|knobs?|wheels?|brackets?|screws?|panels?|handles?|adapters?|cables?)\b/i;
+const PHYSICAL_PART = /\b(?:remotes?|remote controls?|controllers?|accessor(?:y|ies)|parts?|pieces?|components?|motors?|blades?|filters?|fuses?|batter(?:y|ies)|cords?|switches?|knobs?|wheels?|casters?|brackets?|screws?|bolts?|nuts?|washers?|pins?|hardware|panels?|handles?|adapters?|cables?|rods?|poles?|extensions?|bases?|stands?|legs?|feet|grill(?:e)?s?|guards?|covers?|trays?|hoses?|nozzles?|clips?|mounts?|caps?|lids?|hooks?|plates?|tubes?|springs?|latches?)\b/i;
+// "came without the remote and the instructions": paperwork listed beside a missing part.
+const MISSING_PAPERWORK =
+  /\b(?:missing|lost|without|no|didn'?t (?:come with|include|get)|did not (?:come with|include|get))\b[^.?!]{0,60}?\b(?:instructions?|manuals?|paperwork|documentation)\b/gi;
 const PART_REPLACEMENT = /\b(?:replace(?:ment|ments|d|s)?|replacing|spare|missing|lost)\b/i;
 const GENERAL_POLICY = /\b(?:polic(?:y|ies)|warranty terms|how.{0,45}(?:warranty|replacement).{0,30}work|what.{0,35}warranty)\b/i;
 const PERSONAL_NEED = /\b(?:i|my|we|our|need|want|help me|can you (?:send|provide|replace))\b/i;
@@ -203,13 +206,15 @@ export function isMissingAccessoryCase(question, { conversationState = {}, histo
   const state = normalizeConversationState(conversationState);
   const activeRequest = state.activeRequest;
   const reportedFacts = state.facts.map(fact => fact.value).join('\n');
-  if (ACTIVE_SAFETY_SYMPTOM.test([text, activeRequest, reportedFacts].join('\n')) || DOCUMENT_QUESTION.test(text) ||
+  const directNeed = missingPhysicalPart(text);
+  // Missing paperwork beside a missing part does not turn the report into a manual or how-to request.
+  const screened = directNeed ? text.replace(MISSING_PAPERWORK, ' ') : text;
+  if (ACTIVE_SAFETY_SYMPTOM.test([text, activeRequest, reportedFacts].join('\n')) || DOCUMENT_QUESTION.test(screened) ||
     SPEC_OR_PAGE_REQUEST.test(text) || PROVENANCE_REQUEST.test(text) || MISSING_RESOLVED.test(text) || NON_HARDWARE_REMOTE.test(text) ||
-    (plan.documentRequest && plan.documentRequest !== 'none') || OPERATION_OR_SYMPTOM.test(text) ||
-    (PROCEDURE_OR_NEW_SYMPTOM.test(text) && !ACQUIRE_REPLACEMENT.test(text)) ||
+    (plan.documentRequest && plan.documentRequest !== 'none' && !directNeed) || OPERATION_OR_SYMPTOM.test(screened) ||
+    (PROCEDURE_OR_NEW_SYMPTOM.test(screened) && !ACQUIRE_REPLACEMENT.test(text)) ||
     (GENERAL_POLICY.test(text) && !PERSONAL_NEED.test(text)) ||
     /^(?:hi|hello|hey|thanks|thank you)[.!\s]*$/i.test(text.trim())) return false;
-  const directNeed = missingPhysicalPart(text);
   if (directNeed) return true;
   if (inheritedMissingCaseResolved(state, history) ||
     (/\b(?:lost|missing)\b.{0,25}\b(?:receipt|invoice|paperwork)\b/i.test(text) && !directNeed)) return false;

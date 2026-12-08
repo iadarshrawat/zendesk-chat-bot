@@ -87,7 +87,7 @@ export function generationFallback(error, { question = '', state = {}, partialRe
     result: {
       status: 'insufficient',
       offerAgent: true,
-      reply: contextualFallback(question, state)
+      reply: contextualFallback(question, state, { unavailable: true })
     }
   };
 }

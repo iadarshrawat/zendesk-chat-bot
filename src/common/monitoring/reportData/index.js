@@ -1,4 +1,4 @@
-import { MONITORING_SCORES, SATISFACTION_SCORES, monitoringIssueType, normalizeMonitoringScore } from '../validation/index.js';
+import { MONITORING_SCORES, monitoringIssueType, normalizeMonitoringScore } from '../validation/index.js';
 import { customerIntentId } from '../intent/index.js';
 
 function iso(value) {
@@ -38,37 +38,6 @@ export function sessionFromRow(row) {
   result.intent_product = row.intent_product || null;
 
   return result;
-}
-
-/**
- * Calculate the existing page-scoped ticket, session, and satisfaction counts.
- * @param {Array<Object>} sessions - Detected or reported customer sessions.
- * @returns {Object} The monitoring summary for the supplied page only.
- */
-export function summarizeSessions(sessions) {
-  const breakdown = Object.fromEntries(MONITORING_SCORES.map(score => [score, 0]));
-  const scoredTickets = new Set();
-  for (const session of sessions) {
-    const score = normalizeMonitoringScore(session.score);
-    if (Object.hasOwn(breakdown, score)) {
-      breakdown[score] += 1;
-    }
-    if (SATISFACTION_SCORES.includes(score)) scoredTickets.add(session.ticket_id);
-  }
-  const scored = breakdown.satisfied + breakdown.unsatisfied;
-  const tickets = new Set(sessions.map(session => session.ticket_id)).size;
-
-  return {
-    total_tickets: tickets,
-    distinct_tickets: tickets,
-    total_sessions: sessions.length,
-    scored_tickets: scoredTickets.size,
-    scored_sessions: scored,
-    skipped_insufficient: breakdown.insufficient_data,
-    csat_percent: scored ? Math.round((breakdown.satisfied / scored) * 100) : null,
-    score_breakdown: breakdown,
-    scope: 'page'
-  };
 }
 
 /**

@@ -47,6 +47,13 @@ const DEFAULT_SUPPORT_POLICY = readSupportPolicy({
   followUpHours: process.env.BOT_FOLLOW_UP_HOURS?.trim() || 24
 });
 
+/** A customer-callable support number (7-15 digits, common punctuation), or '' when unset or malformed. */
+function normalizeSupportPhone(value) {
+  const phone = typeof value === 'string' ? value.trim() : '';
+  const digits = phone.replace(/\D/g, '').length;
+  return /^[+\d\s().-]{7,30}$/.test(phone) && digits >= 7 && digits <= 15 ? phone : '';
+}
+
 /**
  * Build an immutable brand definition with unique aliases and widget IDs.
  * @param {Object} options - Brand routing, instructions and optional support-policy overrides.
@@ -60,6 +67,7 @@ function buildBrand({
   widgetEnvName,
   instructions = '',
   servicePolicy = '',
+  supportPhone = '',
   officialDomains = [],
   avatarUrl = DEFAULT_AVATAR_URLS[key] || '',
   supportMode = DEFAULT_SUPPORT_POLICY.mode,
@@ -71,6 +79,7 @@ function buildBrand({
     widgetEnvName,
     instructions,
     servicePolicy: typeof servicePolicy === 'string' ? servicePolicy : '',
+    supportPhone: normalizeSupportPhone(supportPhone),
     avatarUrl: normalizeAvatarUrl(avatarUrl),
     officialDomains: Object.freeze(officialDomains.map(domain => domain.trim().toLowerCase())),
     supportPolicy: readSupportPolicy({ mode: supportMode, followUpHours }),
@@ -90,14 +99,16 @@ const LEGACY_BRANDS = [
     displayName: process.env.SUPPORT_NAME_MR_BRAND?.trim() || 'Mr Brand',
     aliases: ['Mr. Brand', 'Mr Brands', 'Mr. Brands', 'Mr. Brands LLC'],
     widgetIds: [process.env.WIDGET_ID_MR_BRAND],
-    widgetEnvName: 'WIDGET_ID_MR_BRAND'
+    widgetEnvName: 'WIDGET_ID_MR_BRAND',
+    supportPhone: process.env.SUPPORT_PHONE_MR_BRAND
   }),
   buildBrand({
     key: 'comfort-zone',
     displayName: process.env.SUPPORT_NAME_COMFORT_ZONE?.trim() || 'Comfort Zone',
     aliases: ['ComfortZone', 'Comfort Zone Products'],
     widgetIds: [process.env.WIDGET_ID_COMFORT_ZONE],
-    widgetEnvName: 'WIDGET_ID_COMFORT_ZONE'
+    widgetEnvName: 'WIDGET_ID_COMFORT_ZONE',
+    supportPhone: process.env.SUPPORT_PHONE_COMFORT_ZONE
   })
 ];
 
@@ -127,6 +138,7 @@ function configuredBrands() {
       (brand.aliases != null && (!Array.isArray(brand.aliases) || !brand.aliases.every(alias => typeof alias === 'string'))) ||
       (brand.instructions != null && typeof brand.instructions !== 'string') ||
       (brand.servicePolicy != null && typeof brand.servicePolicy !== 'string') ||
+      (brand.supportPhone != null && typeof brand.supportPhone !== 'string') ||
       (brand.officialDomains != null && (!Array.isArray(brand.officialDomains) ||
         !brand.officialDomains.every(domain => typeof domain === 'string' && /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/i.test(domain.trim()))))
     ) {
@@ -163,6 +175,21 @@ export function getServicePolicy(brand) {
   const supportBrand = resolveSupportBrand(brand);
   const text = supportBrand?.servicePolicy?.trim() || process.env.BOT_SERVICE_POLICY?.trim() || '';
   return text.replace(/\\n/g, '\n').slice(0, 4000);
+}
+
+/**
+ * The support phone number customers may call, if the business configured one
+ * (per-brand supportPhone / SUPPORT_PHONE_<BRAND>, else BOT_SUPPORT_PHONE). Never guessed.
+ * @param {string} brand - Canonical tenant key, display name or configured alias.
+ * @returns {string} The configured number, or ''.
+ */
+export function getSupportPhone(brand) {
+  return resolveSupportBrand(brand)?.supportPhone || normalizeSupportPhone(process.env.BOT_SUPPORT_PHONE);
+}
+
+/** Canonical keys of every configured support brand (for startup warm-up and checks). */
+export function supportBrandKeys() {
+  return SUPPORT_BRANDS.map(brand => brand.key);
 }
 
 /** The dedicated Comfort Zone widget supports this manufacturer exclusively. */
